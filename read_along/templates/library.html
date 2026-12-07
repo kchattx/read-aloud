@@ -12,7 +12,7 @@
   <form method="post" enctype="multipart/form-data" action="{{ url_for('upload_document') }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <label for="document">Document</label>
-    <input id="document" name="document" type="file" accept=".md,.markdown,.txt" required>
+    <input id="document" name="document" type="file" accept=".md,.markdown,.txt,.docx" required>
     <button>Preview document</button>
   </form>
   <form method="post">
