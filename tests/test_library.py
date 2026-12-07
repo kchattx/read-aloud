@@ -6,6 +6,7 @@ import sys
 from threading import Event, Thread, current_thread
 from urllib.parse import parse_qs, urlsplit
 import wave
+from zipfile import ZipFile
 
 import pytest
 from playwright.sync_api import expect
@@ -83,6 +84,59 @@ def test_owner_previews_and_saves_markdown_on_mobile(page, running_library):
         assert page.request.get(download.value.url, max_redirects=0).status == 302
 
 
+def docx_bytes(body, **parts):
+    namespace = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    buffer = BytesIO()
+    with ZipFile(buffer, "w") as archive:
+        archive.writestr("word/document.xml", f'<w:document xmlns:w="{namespace}"><w:body>{body}</w:body></w:document>')
+        for name, xml in parts.items():
+            archive.writestr(f"word/{name}.xml", xml.replace("WORD_NAMESPACE", namespace))
+    return buffer.getvalue()
+
+
+def test_owner_imports_docx_in_body_order_and_downloads_original(page, running_library):
+    original = docx_bytes('''
+        <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Chapter</w:t></w:r></w:p>
+        <w:p><w:r><w:t xml:space="preserve">A *literal* </w:t></w:r>
+          <w:r><w:rPr><w:b/></w:rPr><w:t>bold</w:t></w:r>
+          <w:r><w:t xml:space="preserve"> and </w:t></w:r>
+          <w:r><w:rPr><w:i/></w:rPr><w:t>italic</w:t></w:r>
+          <w:r><w:drawing><w:txbxContent><w:p><w:r><w:t>Image text</w:t></w:r></w:p></w:txbxContent></w:drawing></w:r>
+        </w:p>
+        <w:p><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>First</w:t></w:r></w:p>
+        <w:p><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Second</w:t></w:r></w:p>
+        <w:p><w:r><w:t>Last paragraph.</w:t></w:r></w:p>''',
+        numbering='''<w:numbering xmlns:w="WORD_NAMESPACE">
+          <w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="3"/><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum>
+          <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>''',
+        header1='<w:hdr xmlns:w="WORD_NAMESPACE"><w:p><w:r><w:t>Header text</w:t></w:r></w:p></w:hdr>',
+        footer1='<w:ftr xmlns:w="WORD_NAMESPACE"><w:p><w:r><w:t>Footer text</w:t></w:r></w:p></w:ftr>',
+        comments='<w:comments xmlns:w="WORD_NAMESPACE"><w:comment><w:p><w:r><w:t>Comment text</w:t></w:r></w:p></w:comment></w:comments>',
+    )
+    with running_library() as url:
+        sign_in(page, url)
+        chooser = page.get_by_label("Document")
+        assert ".docx" in chooser.get_attribute("accept").split(",")
+        chooser.set_input_files({"name": "chapter.DOCX", "mimeType": "application/octet-stream", "buffer": original})
+        page.get_by_role("button", name="Preview document").click()
+        article = page.locator("article")
+        expect(article.locator("h2")).to_have_text("Chapter")
+        expect(article.locator("strong")).to_have_text("bold")
+        expect(article.locator("em")).to_have_text("italic")
+        expect(article.locator("ol")).to_have_attribute("start", "3")
+        expect(article.locator("ol > li")).to_have_text(["First", "Second"])
+        expect(article).to_have_text("Chapter A *literal* bold and italic First Second Last paragraph.")
+        preview = article.inner_html()
+        page.get_by_role("button", name="Save document").click()
+        page.get_by_role("link", name="Back to Library").click()
+        page.get_by_role("link", name="Chapter", exact=False).click()
+        assert article.inner_html() == preview
+        with page.expect_download() as download:
+            page.get_by_role("link", name="Download original").click()
+        assert download.value.suggested_filename == "chapter.DOCX"
+        assert download.value.path().read_bytes() == original
+
+
 def test_owner_can_cancel_and_deliberately_reimport_literal_text(page, running_library):
     original = b"  # Literal\n\n**not bold**\n"
     with running_library() as url:
@@ -121,7 +175,12 @@ def test_owner_can_cancel_and_deliberately_reimport_literal_text(page, running_l
     ("table.md", b"a | b\n-- | --\nc | d", "Markdown tables are not supported."),
     ("broken.txt", b"\xff", "The document must contain valid UTF-8 text."),
     ("blank.txt", b" \n", "The document is empty."),
-    ("unsupported.pdf", b"text", "Choose a Markdown or TXT document."),
+    ("table.docx", docx_bytes('<w:p><w:r><w:t>Some text</w:t></w:r></w:p><w:tbl/>'),
+     "DOCX tables are not supported."),
+    ("broken.docx", b"not a zip", "The DOCX file is invalid or unreadable."),
+    ("broken-xml.docx", docx_bytes('<w:p>'), "The DOCX file is invalid or unreadable."),
+    ("blank.docx", docx_bytes('<w:p><w:r><w:t> </w:t></w:r></w:p>'), "The document is empty."),
+    ("unsupported.pdf", b"text", "Choose a Markdown, TXT, or DOCX document."),
 ])
 def test_invalid_uploads_create_no_reading(page, running_library, name, content, error):
     with running_library() as url:

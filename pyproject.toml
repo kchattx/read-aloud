@@ -2,7 +2,7 @@
 name = "read-along"
 version = "0.1.0"
 requires-python = ">=3.11"
-dependencies = ["flask>=3.1,<4", "markdown-it-py>=4,<5"]
+dependencies = ["defusedxml>=0.7,<1", "flask>=3.1,<4", "markdown-it-py>=4,<5"]
 
 [dependency-groups]
 dev = ["pytest-playwright>=0.7,<1", "playwright==1.60.0"]
