@@ -1,7 +1,7 @@
 import math
 import os
 import secrets
-from functools import wraps
+from functools import partial, wraps
 from io import BytesIO
 from pathlib import Path
 from threading import Thread
@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 from flask import Flask, abort, jsonify, redirect, render_template, request, send_file, session, url_for
 from werkzeug.security import check_password_hash
 
-from . import readings, verification
+from . import readings, speechify, verification
 
 
 def owner_required(view):
@@ -65,6 +65,8 @@ def create_app(config=None):
     app.config.from_prefixed_env(prefix="READ_ALONG")
     if config is not None:
         app.config.update(config)
+    if app.config['NARRATION_SYNTHESIZER'] is None and (key := os.getenv('SPEECHIFY_API_KEY')):
+        app.config['NARRATION_SYNTHESIZER'] = speechify.Speechify(partial(speechify.request_stream, key))
     if not isinstance(app.config.get("AGENT_TOKEN", ""), str):
         raise RuntimeError("READ_ALONG_AGENT_TOKEN must be a string.")
     if not app.secret_key or not app.config["OWNER_PASSWORD_HASH"]:
@@ -197,8 +199,14 @@ def create_app(config=None):
 
     def synthesize(reading_id, attempt_id, text, provider):
         with app.app_context():
+            streamed = None
             try:
-                audio = provider(text)
+                result = provider(text)
+                if isinstance(result, speechify.Synthesis):
+                    streamed = result
+                    audio = result.audio
+                else:
+                    audio = result
                 if not isinstance(audio, bytes) or not audio:
                     raise ValueError("Expected nonempty WAV bytes")
             except Exception:
@@ -207,9 +215,9 @@ def create_app(config=None):
             checking = audio is not None and app.config["NARRATION_TRANSCRIBER"] is not None
             published = readings.finish_narration(reading_id, attempt_id, audio, checking=checking)
             if published and checking:
-                verify_narration(reading_id, text, audio)
+                verify_narration(reading_id, text, audio, streamed)
 
-    def verify_narration(reading_id, text, audio):
+    def verify_narration(reading_id, text, audio, streamed=None):
         transcribe = app.config["NARRATION_TRANSCRIBER"]
         align = app.config["NARRATION_ALIGNER"]
         track = None
@@ -221,9 +229,12 @@ def create_app(config=None):
             app.logger.warning("Transcription failed for Reading %s", reading_id)
         if status == "passed":
             status = "incomplete"
-            if align is not None:
+            if streamed is not None or align is not None:
                 try:
-                    track = verification.build_track(audio, text, align(audio, text))
+                    intervals = streamed.intervals if streamed is not None else align(audio, text)
+                    if intervals is None:
+                        raise ValueError('Missing or unusable streamed intervals')
+                    track = verification.build_track(audio, text, intervals)
                     status = "verified"
                 except Exception:
                     status = "unusable"

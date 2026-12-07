@@ -19,8 +19,10 @@ Open <http://127.0.0.1:5000> and sign in with the password you entered. The app 
 
 Configure `create_app({"NARRATION_SYNTHESIZER": synthesize})` with a callable that
 takes a Reading's original text and returns browser-playable WAV bytes or raises
-on failure. The browser tests use a deterministic synthetic WAV. The default app
-has no synthesis provider configured; any previously saved audio remains playable.
+on failure. With `SPEECHIFY_API_KEY` set in the environment, the default app uses
+Speechify Simba 3.5 and streams word timings with the audio. See the
+[streaming evaluation](docs/research/speechify-streaming.md) for data handling
+and validation instructions. Previously saved audio remains playable without a key.
 
 ### Verified read-along
 
@@ -28,13 +30,14 @@ Configure two optional `create_app` callables:
 
 - `NARRATION_TRANSCRIBER(wav_bytes) -> str` independently transcribes the exact
   published WAV. It receives no Reading text, prompt or phrase hints.
-- `NARRATION_ALIGNER(wav_bytes, original_text) -> sequence[(start, end)]` runs
-  separately after the wording check passes. Return one interval in seconds
+- `NARRATION_ALIGNER(wav_bytes, original_text) -> sequence[(start, end)]` is for
+  WAV-only synthesizers. Speechify uses its streamed word timings instead.
+  Return one interval in seconds
   per display word, in source order. For an expansion such as `$12`, return
   one interval covering the whole spoken phrase. Missing, overlapping or
   out-of-bounds intervals disable synchronization.
 
-No live verification providers are bundled. Without both checks, basic
+No live transcription provider is bundled. Without both checks, basic
 playback remains available. The app and offline evaluator ignore case and ordinary
 punctuation when comparing wording. They expand `Dr.`, `Mr.`, `Mrs.`, and `Ms.`
 to “Doctor,” “Mister,” “Missus,” and “Miz,” including beside quotes or commas.
@@ -43,7 +46,7 @@ dollar,” `$12` → “twelve dollars,” `$20` → “twenty dollars”). Deci
 other currencies, and other number or date forms are outside these rules.
 The comparison leaves the original Reading unchanged. Sentence boundaries use basic
 punctuation and paragraph breaks. Timing validation checks structure and WAV
-duration; acoustic accuracy depends on the aligner.
+duration; acoustic accuracy requires independent assessment.
 
 For #7, follow the current sentence during playback by default. Touch scrolling,
 the mouse wheel and keyboard scrolling suspend following while word highlighting
