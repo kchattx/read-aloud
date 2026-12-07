@@ -64,7 +64,7 @@ The clean control and expansion sample passed the exact normalized wording gate.
 
 Distinct prose failed the gate with 10 edits in 309 normalized words (1 omission, 2 insertions, 7 substitutions; 3.24% word error rate against source). Examples include `Mira` → `Mirra`, `Élodie` → `Ellity`, and `Across` → `A cross` at the join (55.627 s). Some differences could be recognition or spelling errors; the audio has not been adjudicated. A reported discrepancy should leave Playable audio available without Verified read-along. These observations do not justify adding fuzzy matches to the wording gate.
 
-Medium also failed the wording gate: 13 edits in 900 normalized words (0 omissions, 1 insertion, 12 substitutions; 1.44% word error rate against source).
+Medium and long also failed the wording gate. Medium had 13 edits in 900 normalized words (0 omissions, 1 insertion, 12 substitutions; 1.44% word error rate against source). Long had 73 edits in 3,600 normalized words (0 omissions, 7 insertions, 66 substitutions; 2.03%). These scores compare the recognizer output with the source; they do not measure the narrator's error rate. Local `score.json` files accompany the nine captures.
 
 ### Timing and launch decision
 
