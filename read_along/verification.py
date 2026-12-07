@@ -2,26 +2,21 @@
 
 import math
 import re
-import unicodedata
 import wave
 from io import BytesIO
 
 
-WORD = re.compile(r"[$€£]?\d+(?:[.,]\d+)*(?!\w)|\w+(?:['’]\w+)*")
+from narration_wording import WORD, spoken_words
+
+
 SENTENCE_END = re.compile(r"[.!?…][\s\"'”’)]*$")
 
 
-def normalized(text):
-    text = unicodedata.normalize("NFC", text).casefold().replace("’", "'")
-    text = re.sub(r"\bdr\.(?=\s|$)", "doctor", text)
-    text = re.sub(r"(?<!\w)\$12(?!\w|[.,]\d)", "twelve dollars", text)
-    return WORD.findall(text)
-
-
 def check_wording(original, transcript):
-    if not isinstance(transcript, str) or not normalized(transcript):
+    heard = spoken_words(transcript) if isinstance(transcript, str) else []
+    if not heard:
         return "incomplete"
-    return "passed" if normalized(original) == normalized(transcript) else "discrepancy"
+    return "passed" if spoken_words(original) == heard else "discrepancy"
 
 
 def build_track(audio, original, intervals):

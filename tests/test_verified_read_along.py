@@ -6,8 +6,9 @@ from playwright.sync_api import expect
 from test_library import browser_context_args, running_library, sign_in, synthetic_wav
 
 
-ORIGINAL = "Dr. Lee paid $12.\n\n  Then left."
-TIMINGS = [(0.5, 1), (1, 1.5), (1.5, 2), (2, 3), (4, 5), (5, 6)]
+ORIGINAL = '“Dr.” Lee paid $12 and $20.\n\n  Then left.'
+TRANSCRIPT = "Doctor Lee paid twelve dollars and twenty dollars. Then left."
+TIMINGS = [(0.5, 1), (1, 1.5), (1.5, 2), (2, 3), (3, 3.5), (3.5, 4), (4, 5), (5, 6)]
 
 
 def open_narrated_reading(page, url):
@@ -29,7 +30,7 @@ def test_verified_read_along_unlocks_only_after_both_checks(page, running_librar
     def independent_transcript(audio):
         assert audio == synthesis(None)
         assert transcribe.wait(10)
-        return "Doctor Lee paid twelve dollars. Then left."
+        return TRANSCRIPT
 
     def alignment(audio, original):
         assert audio == synthesis(None) and original == ORIGINAL
@@ -90,8 +91,8 @@ def test_failed_checks_leave_basic_playback(page, running_library, outcome, mess
         if outcome == "incomplete":
             raise RuntimeError("recognizer unavailable")
         if outcome == "discrepancy":
-            return "Doctor Lee paid twelve dollars. Then stayed."
-        return "Doctor Lee paid twelve dollars. Then left."
+            return TRANSCRIPT.replace("twenty", "thirty")
+        return TRANSCRIPT
 
     def align(_audio, _original):
         return {
