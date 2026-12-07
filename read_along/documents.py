@@ -8,6 +8,7 @@ from markupsafe import Markup
 from werkzeug.utils import escape
 
 from .readings import database
+from .docx import read_docx, InvalidDocx
 
 MAX_UPLOAD_BYTES = 1_000_000_000
 CHUNK_BYTES = 1024 * 1024
@@ -21,8 +22,16 @@ class InvalidDocument(ValueError):
 def parse_document(filename, stream):
     """Return (source text, display format) from a seekable uploaded original."""
     extension = PurePosixPath(filename).suffix.lower()
+    if extension == ".docx":
+        try:
+            text = read_docx(stream)
+        except InvalidDocx as error:
+            raise InvalidDocument(str(error)) from error
+        if not text:
+            raise InvalidDocument("The document is empty.")
+        return text, "markdown"
     if extension not in {".txt", ".md", ".markdown"}:
-        raise InvalidDocument("Choose a Markdown or TXT document.")
+        raise InvalidDocument("Choose a Markdown, TXT, or DOCX document.")
     try:
         text = stream.read().decode("utf-8-sig")
     except UnicodeDecodeError as error:
