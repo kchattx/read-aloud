@@ -5,7 +5,10 @@ A private library for reading saved text and listening to its narration.
 ## Language
 
 **Reading**:
-A saved library item containing text and, for uploads, the original document.
+A saved library item containing immutable text and, for uploads, the original document.
+
+**Trash**:
+Where a removed **Reading** stays recoverable for 30 days after it was moved there.
 
 **Playable audio**:
 Generated narration of a **Reading** that the owner can listen to, whether or not its wording and timings have been checked.

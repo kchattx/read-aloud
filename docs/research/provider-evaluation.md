@@ -17,6 +17,19 @@ Local audio, manifests, and reproducibility scripts were retained in `/tmp/openc
 
 Local reproduction notes are in `/tmp/opencode/read-along-voice-pilot/expansions-and-medium.md`. Live seeded discrepancies and repeatability remain untested.
 
+## Gemini 3.8 Flash: passage-only comparison
+
+Both runs used `gemini-3.8-flash-tts` via the Gemini Developer API `generateContent`, the Kore voice, and the same 900-word synthetic Medium Reading split into four chunks with a 1,200-byte passage budget. Medium repeats the same scenes six times, which limits generalization. The passage-only run used an empty direction, leaving only leading newlines before each chunk. Local Whisper Base decoded both completed recordings without a source prompt; the same scorer compared each transcript with the original Reading.
+
+| Input | Audio duration | Omissions | Insertions | Substitutions | Raw transcript word error rate | Instruction openings |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Inline direction and passage | 341.76 s | 1 | 66 | 22 | 9.89% | 4 |
+| Passage only | 420.41 s | 0 | 370 | 15 | 42.78% | 0 |
+
+Passage-only input eliminated detected instruction openings, but total flagged edits rose from 89 to 385. The passage-only transcript has 18 exact occurrences of “The bell rang once” against 12 in the source and 12 in the inline transcript. In a targeted listening review of passage-only chunk 1, the owner heard the two expected bell sentences and confirmed unexpected restarts around 95.6 and 143.1 seconds. The independent chunk decode found eight bell sentences against two in the source, accounting for the six extra occurrences in the assembled transcript. In inline-directions chunk 1, the owner confirmed that the opening instruction was spoken and noticed no other discrepancy. Both runs fail the wording check on confirmed audio differences; neither establishes a supported length for Verified read-along.
+
+Local manifests, WAVs, transcripts, and edit details were retained under `/tmp/opencode/gemini38.3hgwTI/` in `gemini-3.8-flash-tts-medium` and `flash-passage-only-medium`.
+
 ## Reproduce the offline controls
 
 From the repository root, with Python 3.9+:
