@@ -137,6 +137,30 @@ def test_owner_can_resume_playable_audio_after_restart(page, running_library):
         assert 6 <= audio.evaluate("audio => audio.currentTime") < 10
 
 
+def test_delayed_save_cannot_undo_backward_seek(page, running_library):
+    with running_library(NARRATION_SYNTHESIZER=synthetic_wav) as url:
+        sign_in(page, url)
+        page.get_by_label("Reading text").fill("A Reading to narrate.")
+        page.get_by_role("button", name="Save Reading").click()
+        page.get_by_role("button", name="Request narration").click()
+        check_narration_outcome(page, "Narration available.")
+        audio = page.get_by_label("Playable audio")
+        expect(audio).to_have_js_property("duration", 10)
+        progress_url = f"{page.url}/progress"
+        delayed = []
+        page.route(progress_url, lambda route: delayed.append(route))
+        with page.expect_request(progress_url):
+            audio.evaluate("audio => audio.currentTime = 8")
+        page.wait_for_function("!document.querySelector('audio').seeking")
+        with page.expect_response(progress_url):
+            page.route(progress_url, lambda route: route.continue_())
+            audio.evaluate("audio => audio.currentTime = 2")
+        with page.expect_response(progress_url):
+            delayed[0].continue_()
+        page.reload()
+        expect(audio).to_have_js_property("currentTime", 2)
+
+
 def test_pending_narration_can_fail_without_losing_original_reading(page, running_library):
     release = Event()
 

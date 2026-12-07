@@ -178,13 +178,20 @@ def create_app(config=None):
     @owner_required
     def update_progress(reading_id):
         require_csrf()
+        player = request.form.get("player", "")
+        claim = request.form.get("claim")
         try:
             position = float(request.form.get("position", ""))
+            claimed_at = float(request.form.get("claimed_at", ""))
+            sequence = int(request.form.get("sequence", ""))
         except ValueError:
             abort(400)
-        if not math.isfinite(position) or position < 0:
+        if (not math.isfinite(position) or position < 0
+                or not math.isfinite(claimed_at) or claimed_at <= 0
+                or not 0 < sequence < 2**63 or not 0 < len(player) <= 64
+                or claim not in {"0", "1"}):
             abort(400)
-        if not readings.save_playback_position(reading_id, position):
+        if not readings.save_playback_position(reading_id, position, player, claimed_at, sequence, claim == "1"):
             abort(404)
         return "", 204
 
