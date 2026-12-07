@@ -87,3 +87,19 @@ def test_owner_narration_with_streamed_marks(page, running_library, outcome):
                 expect(page.get_by_text('Word timings are unusable.', exact=False)).to_be_visible()
                 expect(page.get_by_role('button', name='Then left.')).to_have_count(0)
         assert page.get_by_role('article').text_content() == original
+def test_cancellation_closes_open_stream_without_reading_remaining_events():
+    cancelled = False
+    closed = False
+
+    def stream(_text):
+        nonlocal cancelled, closed
+        try:
+            yield b': heartbeat\n'
+            cancelled = True
+            yield b': heartbeat\n'
+            pytest.fail('Read another line after cancellation')
+        finally:
+            closed = True
+
+    assert Speechify(stream)('Read this.', cancelled=lambda: cancelled) is None
+    assert closed

@@ -23,26 +23,18 @@ def synthesis(_text):
     return synthetic_wav("A Reading to narrate.")
 
 
-def save_upload(page, url, name, text):
-    sign_in(page, url)
-    page.get_by_label("Document").set_input_files({
-        "name": name, "mimeType": "text/plain", "buffer": text.encode("utf-8"),
-    })
-    page.get_by_role("button", name="Preview document").click()
-    page.get_by_role("button", name="Save document").click()
-
-
 def test_verified_markdown_preserves_formatting_while_highlighting_and_seeking(page, running_library):
     destination = "https://example.com/" + "x" * 10_000
 
     def narrate(text):
-        assert text == "A bold word.\nThen leave.\n"
+        assert text == "A bold word.\nThen leave."
         return synthesis(text)
 
     with running_library(NARRATION_SYNTHESIZER=narrate,
                          NARRATION_TRANSCRIBER=lambda _: "A bold word. Then leave.",
                          NARRATION_ALIGNER=lambda *_: [(i, i + 1) for i in range(5)]) as url:
-        save_upload(page, url, "reading.md", f"## A **bold** word.\n\nThen [leave]({destination}).")
+        sign_in(page, url)
+        save_text_document(page, f"## A **bold** word.\n\nThen [leave]({destination}).", name="reading.md")
         page.get_by_role("button", name="Request narration").click()
         page.wait_for_function("async () => (await fetch(location.pathname + '/audio.wav')).status === 200", timeout=5000)
         page.reload()
@@ -58,9 +50,12 @@ def test_verified_markdown_preserves_formatting_while_highlighting_and_seeking(p
         assert 3 <= audio.evaluate("audio => audio.currentTime") < 4
 
 
+@pytest.mark.parametrize("extension", ["txt", "md"])
 @pytest.mark.parametrize("size", [10_000, 10_001])
-def test_narration_limit_counts_unicode_and_whitespace(page, running_library, size):
+def test_narration_limit_counts_unicode_and_whitespace(page, running_library, size, extension):
     text = "𐐀 " * 4_999 + "𐐀" + " " * (size - 9_999)
+    if extension == "md":
+        text = "𐐀 " * ((size - 1) // 2) + "𐐀" * (2 - size % 2)
     calls = []
 
     def narrate(spoken):
@@ -68,8 +63,10 @@ def test_narration_limit_counts_unicode_and_whitespace(page, running_library, si
         return synthesis(spoken)
 
     with running_library(NARRATION_SYNTHESIZER=narrate) as url:
-        save_upload(page, url, "reading.txt", text)
-        assert page.locator("article").text_content() == text
+        sign_in(page, url)
+        save_text_document(page, text if extension == "txt" else f"# {text}\n", name=f"reading.{extension}")
+        target = page.locator("article") if extension == "txt" else page.locator("article h1")
+        assert target.text_content() == text
         button = page.get_by_role("button", name="Request narration")
         if size == 10_000:
             button.click()

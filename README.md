@@ -18,7 +18,8 @@ Open <http://127.0.0.1:5000> and sign in with the password you entered. The app 
 ## Narration
 
 Configure `create_app({"NARRATION_SYNTHESIZER": synthesize})` with a callable that
-takes a Reading's original text and returns nonempty bytes containing the entire
+takes `spoken_text` (the visible text without Markdown syntax, or literal text
+for TXT and legacy Readings) and returns nonempty bytes containing the entire
 browser-playable WAV (use PCM for timing verification), or raises on failure.
 Return the WAV container, including its headers, rather than raw PCM, a file path,
 or encoded text. With `SPEECHIFY_API_KEY` set in the environment, the default app uses
@@ -32,7 +33,7 @@ Configure two optional `create_app` callables:
 
 - `NARRATION_TRANSCRIBER(wav_bytes) -> str` independently transcribes the exact
   published WAV. It receives no Reading text, prompt or phrase hints.
-- `NARRATION_ALIGNER(wav_bytes, original_text) -> sequence[(start, end)]` is for
+- `NARRATION_ALIGNER(wav_bytes, spoken_text) -> sequence[(start, end)]` is for
   WAV-only synthesizers. Speechify uses its streamed word timings instead.
   Return one interval in seconds
   per display word, in source order. For an expansion such as `$12`, return
@@ -86,3 +87,5 @@ uv run --locked python -m pytest -q
 ```
 
 The browser tests use a mobile Chromium profile and a real temporary SQLite file.
+The upload boundary test streams generated 1 GB multipart requests and needs
+about 3 GB of free temporary storage at peak.

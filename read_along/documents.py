@@ -1,4 +1,5 @@
 from contextlib import closing
+from html.parser import HTMLParser
 from pathlib import PurePosixPath
 import re
 from secrets import token_urlsafe
@@ -11,6 +12,8 @@ from .readings import database
 from .docx import read_docx, InvalidDocx
 
 MAX_UPLOAD_BYTES = 1_000_000_000
+UPLOAD_LIMIT_MESSAGE = "An import may contain at most 1 GB (1,000,000,000 bytes)."
+PLAIN_TEXT = "plain"
 CHUNK_BYTES = 1024 * 1024
 MARKDOWN = MarkdownIt("commonmark", {"html": False}).enable("table")
 
@@ -40,17 +43,44 @@ def parse_document(filename, stream):
         raise InvalidDocument("The document contains invalid text.")
     if re.search(r"\S", text) is None:
         raise InvalidDocument("The document is empty.")
-    text_format = "plain" if extension == ".txt" else "markdown"
-    if text_format == "markdown" and any(token.type == "table_open" for token in MARKDOWN.parse(text)):
-        raise InvalidDocument("Markdown tables are not supported.")
+    text_format = PLAIN_TEXT if extension == ".txt" else "markdown"
+    if text_format == "markdown":
+        env = {}
+        tokens = MARKDOWN.parse(text, env)
+        if any(token.type == "table_open" for token in tokens):
+            raise InvalidDocument("Markdown tables are not supported.")
+        if not markdown_text(MARKDOWN.renderer.render(tokens, MARKDOWN.options, env)).strip():
+            raise InvalidDocument("The document is empty.")
     return text, text_format
 
 
-def render_text(text, text_format="plain"):
+def render_text(text, text_format=PLAIN_TEXT):
     """Render immutable Reading text using the same rules in each view."""
     if text_format == "markdown":
-        return Markup(MARKDOWN.render(text))
+        # Keep the article's text nodes identical to the narration input.
+        # The renderer terminates the final block with a formatting newline.
+        return Markup(MARKDOWN.render(text).removesuffix("\n"))
     return escape(text)
+
+
+def display_format(document):
+    return document["text_format"] if document is not None else PLAIN_TEXT
+
+
+class _RenderedWords(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.parts = []
+
+    def handle_data(self, data):
+        self.parts.append(data)
+
+
+def markdown_text(html):
+    parser = _RenderedWords()
+    parser.feed(str(html))
+    parser.close()
+    return "".join(parser.parts)
 
 
 def init_database(db):
@@ -90,7 +120,7 @@ def stage_document(filename, stream):
     stream.seek(0, 2)
     size = stream.tell()
     if size > MAX_UPLOAD_BYTES:
-        raise InvalidDocument("An import may contain at most 1 GB (1,000,000,000 bytes).")
+        raise InvalidDocument(UPLOAD_LIMIT_MESSAGE)
     stream.seek(0)
     text, text_format = parse_document(filename, stream)
     offset = re.search(r"\S", text).start()
@@ -149,11 +179,9 @@ def save_document(token):
         document = preview(token)
         if document is None or document["reading_id"] is not None:
             return None if document is None else document["reading_id"]
-        # The Reading row keeps only the library excerpt for uploads; get_reading
-        # supplies the complete immutable text from the document chunks.
-        reading_id = db.execute(
-            "INSERT INTO readings (original_text) VALUES (?)", (document["library_preview"],)
-        ).lastrowid
+        # original_text stores legacy pasted text. Uploaded text and the library
+        # excerpt have separate storage so neither can be mistaken for the other.
+        reading_id = db.execute("INSERT INTO readings (original_text) VALUES ('')").lastrowid
         db.execute("UPDATE documents SET reading_id = ? WHERE token = ?", (reading_id, token))
         return reading_id
 

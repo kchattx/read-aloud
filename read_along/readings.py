@@ -153,8 +153,10 @@ def close_database(_error):
 
 def list_readings():
     return database().execute("""
-        SELECT id, substr(ltrim(original_text, char(9, 10, 13, 32)), 1, 100) AS preview
-        FROM readings WHERE trashed_at IS NULL ORDER BY id DESC
+        SELECT readings.id, coalesce(documents.library_preview,
+                   substr(ltrim(original_text, char(9, 10, 13, 32)), 1, 100)) AS preview
+        FROM readings LEFT JOIN documents ON documents.reading_id = readings.id
+        WHERE trashed_at IS NULL ORDER BY readings.id DESC
     """).fetchall()
 
 
@@ -174,9 +176,11 @@ def get_reading(reading_id, *, include_text=True):
 
 def list_trash(now):
     return database().execute("""
-        SELECT id, substr(ltrim(original_text, char(9, 10, 13, 32)), 1, 100) AS preview,
+        SELECT readings.id, coalesce(documents.library_preview,
+                   substr(ltrim(original_text, char(9, 10, 13, 32)), 1, 100)) AS preview,
                trashed_at + ? AS recover_until
-        FROM readings WHERE trashed_at > ? ORDER BY trashed_at DESC, id DESC
+        FROM readings LEFT JOIN documents ON documents.reading_id = readings.id
+        WHERE trashed_at > ? ORDER BY trashed_at DESC, readings.id DESC
     """, (TRASH_RECOVERY_SECONDS, now - TRASH_RECOVERY_SECONDS)).fetchall()
 
 
