@@ -7,7 +7,7 @@ import pytest
 from playwright.sync_api import expect
 
 from read_along.speechify import Speechify
-from test_library import browser_context_args, running_library, sign_in
+from test_library import browser_context_args, check_narration_outcome, running_library, sign_in
 
 
 def event(kind, **payload):
@@ -71,9 +71,10 @@ def test_owner_narration_with_streamed_marks(page, running_library, outcome):
         page.get_by_role('button', name='Save Reading').click()
         page.get_by_role('button', name='Request narration').click()
         if outcome in ('error', 'eof'):
-            expect(page.get_by_text('Narration failed.', exact=False)).to_be_visible()
+            check_narration_outcome(page, 'Narration failed. Retry is unavailable.')
             assert page.request.get(f'{page.url}/audio.wav').status == 404
         else:
+            check_narration_outcome(page, 'Narration available.')
             expect(page.get_by_label('Playable audio')).to_be_visible()
             if outcome == 'verified':
                 expect(page.get_by_role('button', name='Then left.')).to_be_visible()

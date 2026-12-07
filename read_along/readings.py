@@ -9,6 +9,9 @@ from uuid import uuid4
 from flask import current_app, g
 
 
+TRASH_RECOVERY_SECONDS = 30 * 24 * 60 * 60
+
+
 NARRATION_COLUMNS = """(
     reading_id INTEGER PRIMARY KEY REFERENCES readings(id),
     status TEXT NOT NULL CHECK (status IN ('pending', 'available', 'failed', 'interrupted')),
@@ -78,6 +81,8 @@ def init_database(path):
                 source_url TEXT
             )
         """)
+        if "trashed_at" not in {column[1] for column in db.execute("PRAGMA table_info(readings)")}:
+            db.execute("ALTER TABLE readings ADD COLUMN trashed_at INTEGER")
         db.execute(f"CREATE TABLE IF NOT EXISTS narrations {NARRATION_COLUMNS}")
         if "attempt_id" not in {column[1] for column in db.execute("PRAGMA table_info(narrations)")}:
             # Keep dependent progress and verification tables pointing to narrations.
@@ -146,15 +151,52 @@ def save_reading(original_text, source_url=None):
 def list_readings():
     return database().execute("""
         SELECT id, substr(ltrim(original_text, char(9, 10, 13, 32)), 1, 100) AS preview
-        FROM readings ORDER BY id DESC
+        FROM readings WHERE trashed_at IS NULL ORDER BY id DESC
     """).fetchall()
 
 
 def get_reading(reading_id):
     return database().execute(
-        "SELECT id, original_text, source_url FROM readings WHERE id = ?",
+        "SELECT id, original_text, source_url FROM readings WHERE id = ? AND trashed_at IS NULL",
         (reading_id,),
     ).fetchone()
+
+
+def list_trash(now):
+    return database().execute("""
+        SELECT id, substr(ltrim(original_text, char(9, 10, 13, 32)), 1, 100) AS preview,
+               trashed_at + ? AS recover_until
+        FROM readings WHERE trashed_at > ? ORDER BY trashed_at DESC, id DESC
+    """, (TRASH_RECOVERY_SECONDS, now - TRASH_RECOVERY_SECONDS)).fetchall()
+
+
+def move_to_trash(reading_id, now):
+    db = database()
+    with db:
+        updated = db.execute("""
+            UPDATE readings SET trashed_at = ? WHERE id = ? AND trashed_at IS NULL
+        """, (now, reading_id))
+        if not updated.rowcount:
+            return False
+        db.execute("""
+            UPDATE narrations SET attempt_id = NULL,
+                status = CASE WHEN status = 'pending' THEN 'interrupted' ELSE status END
+            WHERE reading_id = ?
+        """, (reading_id,))
+        db.execute("""
+            UPDATE verifications SET status = 'incomplete'
+            WHERE reading_id = ? AND status = 'checking'
+        """, (reading_id,))
+    return True
+
+
+def restore_reading(reading_id, now):
+    db = database()
+    with db:
+        updated = db.execute("""
+            UPDATE readings SET trashed_at = NULL WHERE id = ? AND trashed_at > ?
+        """, (reading_id, now - TRASH_RECOVERY_SECONDS))
+    return updated.rowcount == 1
 
 
 def narration_status(reading_id):
@@ -171,13 +213,21 @@ def begin_narration(reading_id, attempt_id, *, retry=False):
             result = db.execute("""
                 UPDATE narrations SET status = 'pending', attempt_id = ?
                 WHERE reading_id = ? AND status = 'interrupted'
+                    AND reading_id IN (SELECT id FROM readings WHERE trashed_at IS NULL)
             """, (attempt_id, reading_id))
         else:
             result = db.execute("""
                 INSERT INTO narrations (reading_id, status, attempt_id)
-                VALUES (?, 'pending', ?) ON CONFLICT DO NOTHING
-            """, (reading_id, attempt_id))
+                SELECT id, 'pending', ? FROM readings WHERE id = ? AND trashed_at IS NULL
+                ON CONFLICT DO NOTHING
+            """, (attempt_id, reading_id))
     return result.rowcount == 1
+
+
+def narration_is_pending(reading_id, attempt_id):
+    return database().execute("""
+        SELECT 1 FROM narrations WHERE reading_id = ? AND attempt_id = ? AND status = 'pending'
+    """, (reading_id, attempt_id)).fetchone() is not None
 
 
 def finish_narration(reading_id, attempt_id, audio, *, checking=False):
@@ -197,7 +247,8 @@ def finish_narration(reading_id, attempt_id, audio, *, checking=False):
 
 def playable_audio(reading_id):
     row = database().execute(
-        "SELECT audio FROM narrations WHERE reading_id = ? AND status = 'available'",
+        """SELECT audio FROM narrations JOIN readings ON readings.id = reading_id
+           WHERE reading_id = ? AND status = 'available' AND trashed_at IS NULL""",
         (reading_id,),
     ).fetchone()
     return row["audio"] if row else None
@@ -213,6 +264,12 @@ def playback_position(reading_id):
 def save_playback_position(reading_id, update):
     db = database()
     with db:
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("""
+            SELECT 1 FROM narrations JOIN readings ON readings.id = reading_id
+            WHERE reading_id = ? AND status = 'available' AND trashed_at IS NULL
+        """, (reading_id,)).fetchone() is None:
+            return False
         if update.is_claim:
             # SQLite serializes competing writes; across players the last accepted claim wins.
             result = db.execute("""
@@ -239,27 +296,26 @@ def save_playback_position(reading_id, update):
                 INSERT INTO playback_progress (reading_id, position) VALUES (?, ?)
                 ON CONFLICT (reading_id) DO UPDATE SET position = excluded.position
             """, (reading_id, update.position))
-        return db.execute("""
-            SELECT 1 FROM narrations WHERE reading_id = ? AND status = 'available'
-        """, (reading_id,)).fetchone() is not None
+    return True
 
 
-def finish_verification(reading_id, audio, status, track=None):
+def finish_verification(reading_id, attempt_id, status, track=None):
     db = database()
     with db:
         db.execute("""
             INSERT INTO verifications (reading_id, status, track)
             SELECT reading_id, ?, ? FROM narrations
-            WHERE reading_id = ? AND status = 'available' AND audio = ?
+            WHERE reading_id = ? AND status = 'available' AND attempt_id = ?
             ON CONFLICT(reading_id) DO UPDATE SET status = excluded.status, track = excluded.track
-        """, (status, json.dumps(track) if track is not None else None, reading_id, audio))
+        """, (status, json.dumps(track) if track is not None else None, reading_id, attempt_id))
 
 
 def verification_result(reading_id):
     row = database().execute("""
         SELECT v.status, v.track FROM narrations n
+        JOIN readings r ON r.id = n.reading_id
         LEFT JOIN verifications v USING (reading_id)
-        WHERE n.reading_id = ? AND n.status = 'available'
+        WHERE n.reading_id = ? AND n.status = 'available' AND r.trashed_at IS NULL
     """, (reading_id,)).fetchone()
     if row is None:
         return None

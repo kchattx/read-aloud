@@ -2,6 +2,7 @@
 {% block title %}Library · Read Along{% endblock %}
 {% block content %}
   <h1>Library</h1>
+  <a href="{{ url_for('trash') }}">Trash</a>
   <form method="post" action="{{ url_for('logout') }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <button>Sign out</button>
