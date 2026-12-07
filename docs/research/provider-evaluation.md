@@ -8,7 +8,14 @@ On December 6, 2026, `gemini-2.5-flash-preview-tts` with the Kore voice generate
 
 Independent Whisper Base transcription flagged three edits in the assembled audio, including the expected name `Élodie` and the homophones `fairy`/`ferry`. These flags need listening adjudication. Whisper and PocketSphinx forced alignment yielded comparable onsets for 147 of 150 words: absolute differences were 50 ms median and 180 ms p95. This comparison measures agreement between tools. Timing accuracy against a human reference and audible continuity at the join are still unmeasured.
 
-Local audio, manifests, and reproducibility scripts were retained in `/tmp/opencode/read-along-voice-pilot`. This run did not test longer Readings, live seeded discrepancies, spoken expansions, or repeatability across runs.
+Local audio, manifests, and reproducibility scripts were retained in `/tmp/opencode/read-along-voice-pilot`.
+
+## Additional live samples
+
+- **Spoken expansions:** The request took 2.833 seconds and produced 4.131 seconds of audio. Whisper flagged one edit in nine normalized words (`Vela` → `Vella`). The transcript printed `Dr.` and `$12`; listening is needed to confirm the spoken forms.
+- **Medium Reading:** The run timed out before completing all four chunks. The two saved requests took 152.786 and 28.601 seconds and produced 147.942 seconds of audio. No assembled WAV was produced. Whisper flagged 11 edits in 450 words, including a possible omitted sentence around 25–28 seconds in the first chunk. Listening is needed to adjudicate the flag.
+
+Local reproduction notes are in `/tmp/opencode/read-along-voice-pilot/expansions-and-medium.md`. Live seeded discrepancies and repeatability remain untested.
 
 ## Reproduce the offline controls
 
