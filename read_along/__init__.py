@@ -78,11 +78,17 @@ def create_app(config=None):
         raise RuntimeError("Configure READ_ALONG_SECRET_KEY and READ_ALONG_OWNER_PASSWORD_HASH.")
     Path(app.config["DATABASE"]).parent.mkdir(parents=True, exist_ok=True)
     readings.init_database(app.config["DATABASE"])
+    app.teardown_appcontext(readings.close_database)
     with app.app_context():
         with readings.database() as db:
             documents.init_database(db)
-    app.teardown_appcontext(readings.close_database)
+        readings.expire_trash(int(app.config["TRASH_CLOCK"]()))
     app.jinja_env.globals["csrf_token"] = csrf_token
+
+    @app.before_request
+    def expire_trash():
+        if session.get("owner") and request.endpoint != "static":
+            readings.expire_trash(int(app.config["TRASH_CLOCK"]()))
 
     @app.after_request
     def protect_response(response):
