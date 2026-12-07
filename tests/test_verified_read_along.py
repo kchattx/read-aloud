@@ -6,8 +6,9 @@ from playwright.sync_api import expect
 from test_library import browser_context_args, running_library, sign_in, synthetic_wav
 
 
-ORIGINAL = '“Dr.” Lee paid $12 and $20.\n\n  Then left.'
-TRANSCRIPT = "Doctor Lee paid twelve dollars and twenty dollars. Then left."
+FIRST_SENTENCE = "Mr. Lee paid $12 and $20."
+ORIGINAL = FIRST_SENTENCE + "\n\n  Then left."
+TRANSCRIPT = "Mister Lee paid twelve dollars and twenty dollars. Then left."
 TIMINGS = [(0.5, 1), (1, 1.5), (1.5, 2), (2, 3), (3, 3.5), (3.5, 4), (4, 5), (5, 6)]
 
 
@@ -55,16 +56,26 @@ def test_verified_read_along_unlocks_only_after_both_checks(page, running_librar
             audio.evaluate("audio => audio.play()")
             align.set()
             expect(page.get_by_role("button", name="Then left.")).to_be_visible()
+            expect(page.get_by_role("button", name=FIRST_SENTENCE, exact=True)).to_be_visible()
             assert page.get_by_role("article").text_content() == ORIGINAL
             audio.evaluate("audio => audio.pause()")
+            audio.evaluate("""audio => audio.addEventListener('deliberate-seek', () => {
+                audio.seekObservation = [audio.currentTime, audio.paused];
+            }, { once: true })""")
             page.get_by_role("button", name="Then left.").tap()
-            assert audio.evaluate("audio => [audio.paused, audio.currentTime]") == [True, 4]
+            assert audio.evaluate("audio => audio.seekObservation") == [4, True]
+            assert not audio.evaluate("audio => audio.paused")
             expect(page.get_by_text("Then", exact=True)).to_have_attribute("aria-current", "true")
             audio.evaluate("audio => audio.currentTime = 2.5")
             expect(page.get_by_text("$12", exact=True)).to_have_attribute("aria-current", "true")
             expect(page.get_by_role("button", name="Follow current sentence")).to_be_hidden()
             page.mouse.wheel(0, 100)
             follow = page.get_by_role("button", name="Follow current sentence")
+            expect(follow).to_be_visible()
+            page.get_by_role("button", name=FIRST_SENTENCE, exact=True).tap()
+            expect(follow).to_be_hidden()
+            expect(page.get_by_text("Mr", exact=True)).to_have_attribute("aria-current", "true")
+            page.mouse.wheel(0, 100)
             expect(follow).to_be_visible()
             follow.tap()
             expect(follow).to_be_hidden()

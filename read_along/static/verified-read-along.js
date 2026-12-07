@@ -7,13 +7,23 @@
   function enableTrack(track) {
     const fragment = document.createDocumentFragment();
     const words = [];
+    let following = true;
     for (const parts of track) {
       const sentence = document.createElement('span');
       sentence.className = 'seek-sentence';
       sentence.setAttribute('role', 'button');
       sentence.tabIndex = 0;
       const start = parts.find(part => typeof part !== 'string').start;
-      const seek = () => { audio.currentTime = start; };
+      const seek = () => {
+        audio.currentTime = start;
+        audio.dispatchEvent(new Event('deliberate-seek'));
+        following = true;
+        followButton.hidden = true;
+        sentence.scrollIntoView({ block: 'nearest' });
+        if (audio.paused) audio.play().catch(() => {
+          // Native controls remain available if playback cannot start.
+        });
+      };
       sentence.addEventListener('click', seek);
       sentence.addEventListener('keydown', event => {
         if (event.key === 'Enter' || event.key === ' ') {
@@ -37,7 +47,6 @@
 
     let currentWord;
     let currentSentence;
-    let following = true;
     const suspend = () => {
       following = false;
       followButton.hidden = false;
