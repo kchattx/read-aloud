@@ -125,6 +125,17 @@ def init_database(path):
                 PRIMARY KEY (reading_id, player)
             )
         """)
+        db.execute("""
+            CREATE TRIGGER IF NOT EXISTS delete_reading_narration AFTER DELETE ON readings
+            BEGIN
+                DELETE FROM playback_observations WHERE reading_id = OLD.id;
+                DELETE FROM playback_owner WHERE reading_id = OLD.id;
+                DELETE FROM playback_progress WHERE reading_id = OLD.id;
+                DELETE FROM verifications WHERE reading_id = OLD.id;
+                DELETE FROM narrations WHERE reading_id = OLD.id;
+            END
+        """)
+        db.execute("CREATE INDEX IF NOT EXISTS readings_trash_deadline ON readings(trashed_at) WHERE trashed_at IS NOT NULL")
 
 
 def database():
@@ -167,6 +178,15 @@ def list_trash(now):
                trashed_at + ? AS recover_until
         FROM readings WHERE trashed_at > ? ORDER BY trashed_at DESC, id DESC
     """, (TRASH_RECOVERY_SECONDS, now - TRASH_RECOVERY_SECONDS)).fetchall()
+
+
+def expire_trash(now):
+    db = database()
+    cutoff = now - TRASH_RECOVERY_SECONDS
+    # Most requests have nothing to expire; avoid taking a write lock in that case.
+    if db.execute("SELECT 1 FROM readings WHERE trashed_at <= ? LIMIT 1", (cutoff,)).fetchone():
+        with db:
+            db.execute("DELETE FROM readings WHERE trashed_at <= ?", (cutoff,))
 
 
 def move_to_trash(reading_id, now):

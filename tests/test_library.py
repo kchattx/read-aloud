@@ -1,5 +1,6 @@
 from contextlib import closing, contextmanager
 from io import BytesIO
+import sqlite3
 from subprocess import PIPE, Popen
 import sqlite3
 import sys
@@ -288,6 +289,72 @@ def test_owner_can_restore_playable_reading_from_trash(page, running_library):
         page.get_by_role("link", name="Trash", exact=True).click()
         page.get_by_role("button", name="Restore").click()
         assert page.url == f"{url}{path}"
+
+
+@pytest.mark.parametrize("restart_at_deadline", [False, True])
+def test_uploaded_reading_and_assets_expire_at_the_new_deadline(
+    page, running_library, tmp_path, restart_at_deadline,
+):
+    now = 1_800_000_000
+    day = 86400
+    original = b"A Reading to narrate."
+    config = {"TRASH_CLOCK": lambda: now}
+
+    def assert_storage_empty():
+        # HTTP 404s alone cannot distinguish byte cleanup from access restrictions.
+        with closing(sqlite3.connect(tmp_path / "library.sqlite3")) as db:
+            for table in ("readings", "documents", "document_chunks", "narrations"):
+                assert db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0, table
+
+    with running_library(NARRATION_SYNTHESIZER=synthetic_wav, **config) as url:
+        sign_in(page, url)
+        page.get_by_label("Document").set_input_files({
+            "name": "notes.txt", "mimeType": "text/plain", "buffer": original,
+        })
+        page.get_by_role("button", name="Preview document").click()
+        preview_path = urlsplit(page.url).path
+        page.get_by_role("button", name="Save document").click()
+        path = urlsplit(page.url).path
+        page.get_by_role("button", name="Request narration").click()
+        check_narration_outcome(page, "Narration available.")
+        page.get_by_role("button", name="Move to Trash").click()
+
+    now += 30 * day - 1
+    with running_library(**config) as url:
+        sign_in(page, url)
+        page.goto(f"{url}/trash")
+        page.get_by_role("button", name="Restore").click()
+        assert page.request.get(f"{url}{path}/original").body() == original
+        assert page.request.get(f"{url}{path}/audio.wav").body() == synthetic_wav(original.decode())
+        page.get_by_role("button", name="Move to Trash").click()
+
+    now += 1  # The first deadline has passed; the second window is open.
+    with running_library(**config) as url:
+        sign_in(page, url)
+        page.goto(f"{url}/trash")
+        expect(page.get_by_role("button", name="Restore")).to_be_visible()
+        csrf = page.locator('input[name="csrf_token"]').last.input_value()
+        assert page.request.get(f"{url}{preview_path}", max_redirects=0).status == 303
+
+        if not restart_at_deadline:
+            now += 30 * day - 1  # Exactly the second deadline while the server is running.
+            assert page.request.post(f"{url}{path}/restore", form={"csrf_token": csrf}).status == 404
+            assert_storage_empty()
+
+    if restart_at_deadline:
+        now += 30 * day - 1
+
+    with running_library(**config) as url:
+        assert_storage_empty()  # Startup cleanup requires no HTTP request.
+        sign_in(page, url)
+        csrf = page.locator('input[name="csrf_token"]').first.input_value()
+        assert page.request.post(f"{url}{path}/restore", form={"csrf_token": csrf}).status == 404
+        page.goto(f"{url}/trash")
+        expect(page.get_by_text("Trash is empty.")).to_be_visible()
+        for suffix in ("", "/original", "/audio.wav", "/timings"):
+            assert page.request.get(f"{url}{path}{suffix}").status == 404
+        # An expired upload's original preview token no longer resolves either.
+        assert page.request.get(f"{url}{preview_path}", max_redirects=0).status == 404
 
 
 def test_late_narration_cannot_publish_after_restore(page, running_library):
