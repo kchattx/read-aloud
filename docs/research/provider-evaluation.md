@@ -1,6 +1,14 @@
 # Gemini narration pilot (#4)
 
-**Status:** Offline scorer and runbook verified. No live Gemini audio, human timings, or voice-consistency observations have been collected. There is no evaluated model, measured practical length, provider recommendation, or validated timing threshold yet.
+**Status:** Offline scorer and runbook verified. One short live Gemini pilot produced audio. Human listening, independently annotated timings, and the length and control matrix are pending. There is no validated timing threshold or supported Reading length yet.
+
+## First live pilot
+
+On December 6, 2026, `gemini-2.5-flash-preview-tts` with the Kore voice generated 51.302 seconds of audio from the 150-word synthetic `voice` Reading in two requests (518 and 259 passage bytes). The assembled PCM matched the concatenated chunks; the join is at 34.731 seconds.
+
+Independent Whisper Base transcription flagged three edits in the assembled audio, including the expected name `Élodie` and the homophones `fairy`/`ferry`. These flags need listening adjudication. Whisper and PocketSphinx forced alignment yielded comparable onsets for 147 of 150 words: absolute differences were 50 ms median and 180 ms p95. This comparison measures agreement between tools. Timing accuracy against a human reference and audible continuity at the join are still unmeasured.
+
+Local audio, manifests, and reproducibility scripts were retained in `/tmp/opencode/read-along-voice-pilot`. This run did not test longer Readings, live seeded discrepancies, spoken expansions, or repeatability across runs.
 
 ## Reproduce the offline controls
 
