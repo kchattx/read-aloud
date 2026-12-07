@@ -1,0 +1,8 @@
+{% extends 'base.html' %}
+{% block title %}Reading · Read Along{% endblock %}
+{% block content %}
+  <a href="{{ url_for('library') }}">Back to Library</a>
+  <h1>Reading</h1>
+  {% if reading.source_url %}<p><a href="{{ reading.source_url }}">Source page</a></p>{% endif %}
+  <article>{{ reading.original_text }}</article>
+{% endblock %}

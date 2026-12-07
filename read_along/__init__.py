@@ -1,0 +1,126 @@
+import os
+import secrets
+from functools import wraps
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from flask import Flask, abort, redirect, render_template, request, session, url_for
+from werkzeug.security import check_password_hash
+
+from . import readings
+
+
+def owner_required(view):
+    @wraps(view)
+    def protected_view(*args, **kwargs):
+        if not session.get("owner"):
+            if request.method in {"GET", "HEAD"}:
+                return redirect(url_for("login"))
+            abort(403)
+        return view(*args, **kwargs)
+
+    return protected_view
+
+
+def csrf_token():
+    if "csrf_token" not in session:
+        session["csrf_token"] = secrets.token_urlsafe(32)
+    return session["csrf_token"]
+
+
+def require_csrf():
+    expected = session.get("csrf_token")
+    submitted = request.form.get("csrf_token", "").encode()
+    if not expected or not secrets.compare_digest(expected.encode(), submitted):
+        abort(400)
+
+
+def is_source_link(value):
+    try:
+        parsed = urlsplit(value)
+        return parsed.scheme in {"http", "https"} and bool(parsed.hostname)
+    except ValueError:
+        return False
+
+
+def create_app(config=None):
+    app = Flask(__name__)
+    app.config.from_mapping(
+        DATABASE=Path(app.instance_path) / "library.sqlite3",
+        SECRET_KEY=os.getenv("READ_ALONG_SECRET_KEY"),
+        OWNER_PASSWORD_HASH=os.getenv("READ_ALONG_OWNER_PASSWORD_HASH"),
+        SESSION_COOKIE_SECURE=True,
+        SESSION_COOKIE_SAMESITE="Lax",
+    )
+    app.config.from_prefixed_env(prefix="READ_ALONG")
+    if config is not None:
+        app.config.update(config)
+    if not app.secret_key or not app.config["OWNER_PASSWORD_HASH"]:
+        raise RuntimeError("Configure READ_ALONG_SECRET_KEY and READ_ALONG_OWNER_PASSWORD_HASH.")
+    Path(app.config["DATABASE"]).parent.mkdir(parents=True, exist_ok=True)
+    readings.init_database(app.config["DATABASE"])
+    app.teardown_appcontext(readings.close_database)
+    app.jinja_env.globals["csrf_token"] = csrf_token
+
+    @app.after_request
+    def protect_response(response):
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
+        )
+        return response
+
+    @app.route("/login", methods=["GET", "POST"])
+    def login():
+        if request.method == "POST":
+            require_csrf()
+            password = request.form.get("password", "")
+            if not check_password_hash(app.config["OWNER_PASSWORD_HASH"], password):
+                return render_template("login.html", error="Incorrect password."), 401
+            session.clear()
+            session["owner"] = True
+            return redirect(url_for("library"), code=303)
+        return render_template("login.html")
+
+    @app.post("/logout")
+    @owner_required
+    def logout():
+        require_csrf()
+        session.clear()
+        return redirect(url_for("login"), code=303)
+
+    @app.route("/", methods=["GET", "POST"])
+    @owner_required
+    def library():
+        if request.method == "POST":
+            require_csrf()
+            # HTML form submission serializes textarea line breaks as CRLF.
+            text = request.form.get("original_text", "").replace("\r\n", "\n")
+            source_url = request.form.get("source_url", "").strip()
+            error = None
+            if not text.strip():
+                error = "Enter Reading text."
+            elif source_url and not is_source_link(source_url):
+                error = "Enter an HTTP or HTTPS source link."
+            if error:
+                return render_template(
+                    "library.html",
+                    readings=readings.list_readings(),
+                    text=text,
+                    source_url=source_url,
+                    error=error,
+                ), 400
+            reading_id = readings.save_reading(text, source_url or None)
+            return redirect(url_for("reading", reading_id=reading_id), code=303)
+        return render_template("library.html", readings=readings.list_readings())
+
+    @app.get("/readings/<int:reading_id>")
+    @owner_required
+    def reading(reading_id):
+        saved = readings.get_reading(reading_id)
+        if saved is None:
+            abort(404)
+        return render_template("reading.html", reading=saved)
+
+    return app
