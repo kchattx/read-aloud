@@ -22,6 +22,31 @@ takes a Reading's original text and returns browser-playable WAV bytes or raises
 on failure. The browser tests use a deterministic synthetic WAV. The default app
 has no synthesis provider configured; any previously saved audio remains playable.
 
+### Verified read-along
+
+Configure two optional `create_app` callables:
+
+- `NARRATION_TRANSCRIBER(wav_bytes) -> str` independently transcribes the exact
+  published WAV. It receives no Reading text, prompt or phrase hints.
+- `NARRATION_ALIGNER(wav_bytes, original_text) -> sequence[(start, end)]` runs
+  separately after the wording check passes. Return one interval in seconds
+  per display word, in source order. For an expansion such as `$12`, return
+  one interval covering the whole spoken phrase. Missing, overlapping or
+  out-of-bounds intervals disable synchronization.
+
+No live verification providers are bundled. Without both checks, basic
+playback remains available. The pilot wording rules ignore case and ordinary
+punctuation and accept `Dr.` / “Doctor” and `$12` / “twelve dollars”; they do
+not attempt general number or date expansion. Sentence boundaries use basic
+punctuation and paragraph breaks. Timing validation checks structure and WAV
+duration; acoustic accuracy depends on the aligner.
+
+For #7, follow the current sentence during playback by default. Touch scrolling,
+the mouse wheel and keyboard scrolling suspend following while word highlighting
+continues. “Follow current sentence” jumps back and re-enables following. A
+sentence tap seeks to its first timed word and preserves the play/pause state.
+These are v1 defaults pending hands-on owner feedback on a phone.
+
 Use **Request narration** on a saved Reading, then **Check narration status** if
 it is pending. Each Reading gets one attempt; retry and regeneration are not
 supported. Synthesis runs in-process, so keep the app running until it finishes.

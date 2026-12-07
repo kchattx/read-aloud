@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 from flask import Flask, abort, jsonify, redirect, render_template, request, send_file, session, url_for
 from werkzeug.security import check_password_hash
 
-from . import readings
+from . import readings, verification
 
 
 def owner_required(view):
@@ -59,6 +59,8 @@ def create_app(config=None):
         SESSION_COOKIE_SECURE=True,
         SESSION_COOKIE_SAMESITE="Lax",
         NARRATION_SYNTHESIZER=None,
+        NARRATION_TRANSCRIBER=None,
+        NARRATION_ALIGNER=None,
     )
     app.config.from_prefixed_env(prefix="READ_ALONG")
     if config is not None:
@@ -195,7 +197,31 @@ def create_app(config=None):
             except Exception:
                 app.logger.warning("Narration synthesis failed for Reading %s", reading_id)
                 audio = None
-            readings.finish_narration(reading_id, audio)
+            checking = audio is not None and app.config["NARRATION_TRANSCRIBER"] is not None
+            readings.finish_narration(reading_id, audio, checking=checking)
+            if checking:
+                verify_narration(reading_id, text, audio)
+
+    def verify_narration(reading_id, text, audio):
+        transcribe = app.config["NARRATION_TRANSCRIBER"]
+        align = app.config["NARRATION_ALIGNER"]
+        track = None
+        status = "incomplete"
+        try:
+            if transcribe is not None:
+                status = verification.check_wording(text, transcribe(audio))
+        except Exception:
+            app.logger.warning("Transcription failed for Reading %s", reading_id)
+        if status == "passed":
+            status = "incomplete"
+            if align is not None:
+                try:
+                    track = verification.build_track(audio, text, align(audio, text))
+                    status = "verified"
+                except Exception:
+                    status = "unusable"
+                    app.logger.warning("Alignment unavailable or unusable for Reading %s", reading_id)
+        readings.finish_verification(reading_id, audio, status, track)
 
     @app.post("/readings/<int:reading_id>/narration")
     @owner_required
@@ -223,5 +249,13 @@ def create_app(config=None):
         if audio is None:
             abort(404)
         return send_file(BytesIO(audio), mimetype="audio/wav", conditional=True)
+
+    @app.get("/readings/<int:reading_id>/timings")
+    @owner_required
+    def reading_timings(reading_id):
+        result = readings.verification_result(reading_id)
+        if result is None:
+            abort(404)
+        return jsonify(result)
 
     return app

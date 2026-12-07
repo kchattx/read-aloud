@@ -1,0 +1,116 @@
+from threading import Event
+
+import pytest
+from playwright.sync_api import expect
+
+from test_library import browser_context_args, running_library, sign_in, synthetic_wav
+
+
+ORIGINAL = "Dr. Lee paid $12.\n\n  Then left."
+TIMINGS = [(0.5, 1), (1, 1.5), (1.5, 2), (2, 3), (4, 5), (5, 6)]
+
+
+def open_narrated_reading(page, url):
+    sign_in(page, url)
+    page.get_by_label("Reading text").fill(ORIGINAL)
+    page.get_by_role("button", name="Save Reading").click()
+    page.get_by_role("button", name="Request narration").click()
+
+
+def synthesis(_text):
+    return synthetic_wav("A Reading to narrate.")
+
+
+def test_verified_read_along_unlocks_only_after_both_checks(page, running_library):
+    transcribe = Event()
+    align = Event()
+    aligning = Event()
+
+    def independent_transcript(audio):
+        assert audio == synthesis(None)
+        assert transcribe.wait(10)
+        return "Doctor Lee paid twelve dollars. Then left."
+
+    def alignment(audio, original):
+        assert audio == synthesis(None) and original == ORIGINAL
+        aligning.set()
+        assert align.wait(10)
+        return TIMINGS
+
+    with running_library(NARRATION_SYNTHESIZER=synthesis,
+                         NARRATION_TRANSCRIBER=independent_transcript,
+                         NARRATION_ALIGNER=alignment, AGENT_TOKEN="agent-test") as url:
+        try:
+            open_narrated_reading(page, url)
+            page.wait_for_function("async () => (await fetch(location.pathname + '/audio.wav')).ok")
+            page.reload()
+            expect(page.get_by_text("Verification is incomplete.")).to_be_visible()
+            expect(page.get_by_role("button", name="Then left.")).to_have_count(0)
+            transcribe.set()
+            assert aligning.wait(5)
+            page.reload()
+            expect(page.get_by_role("button", name="Then left.")).to_have_count(0)
+            audio = page.get_by_label("Playable audio")
+            audio.evaluate("audio => audio.play()")
+            align.set()
+            expect(page.get_by_role("button", name="Then left.")).to_be_visible()
+            assert page.get_by_role("article").text_content() == ORIGINAL
+            audio.evaluate("audio => audio.pause()")
+            page.get_by_role("button", name="Then left.").tap()
+            assert audio.evaluate("audio => [audio.paused, audio.currentTime]") == [True, 4]
+            expect(page.get_by_text("Then", exact=True)).to_have_attribute("aria-current", "true")
+            audio.evaluate("audio => audio.currentTime = 2.5")
+            expect(page.get_by_text("$12", exact=True)).to_have_attribute("aria-current", "true")
+            expect(page.get_by_role("button", name="Follow current sentence")).to_be_hidden()
+            page.mouse.wheel(0, 100)
+            follow = page.get_by_role("button", name="Follow current sentence")
+            expect(follow).to_be_visible()
+            follow.tap()
+            expect(follow).to_be_hidden()
+            timing_url = f"{page.url}/timings"
+            assert page.request.get(timing_url).ok
+            page.get_by_role("link", name="Back to Library").click()
+            page.get_by_role("button", name="Sign out").click()
+            for headers in ({}, {"Authorization": "Bearer agent-test"}):
+                assert page.request.get(timing_url, headers=headers, max_redirects=0).status == 302
+        finally:
+            transcribe.set()
+            align.set()
+
+
+@pytest.mark.parametrize(("outcome", "message"), [
+    ("incomplete", "Verification is incomplete."),
+    ("discrepancy", "Possible wording discrepancy."),
+    ("missing", "Word timings are unusable."),
+    ("overlap", "Word timings are unusable."),
+    ("outside", "Word timings are unusable."),
+])
+def test_failed_checks_leave_basic_playback(page, running_library, outcome, message):
+    def transcribe(_audio):
+        if outcome == "incomplete":
+            raise RuntimeError("recognizer unavailable")
+        if outcome == "discrepancy":
+            return "Doctor Lee paid twelve dollars. Then stayed."
+        return "Doctor Lee paid twelve dollars. Then left."
+
+    def align(_audio, _original):
+        return {
+            "missing": TIMINGS[:-1],
+            "overlap": [(0.5, 1.25), *TIMINGS[1:]],
+            "outside": [*TIMINGS[:-1], (5, 11)],
+        }[outcome]
+
+    with running_library(NARRATION_SYNTHESIZER=synthesis, NARRATION_TRANSCRIBER=transcribe,
+                         NARRATION_ALIGNER=align) as url:
+        open_narrated_reading(page, url)
+        page.wait_for_function("""async () => {
+            const response = await fetch(location.pathname + '/timings');
+            return response.ok && !(await response.json()).checking;
+        }""")
+        page.reload()
+        expect(page.get_by_text(message, exact=False)).to_be_visible()
+        expect(page.get_by_role("button", name="Then left.")).to_have_count(0)
+        assert page.get_by_role("article").text_content() == ORIGINAL
+        audio = page.get_by_label("Playable audio")
+        audio.evaluate("audio => audio.play()")
+        assert not audio.evaluate("audio => audio.paused")
