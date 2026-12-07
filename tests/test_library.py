@@ -2,9 +2,9 @@ from contextlib import closing, contextmanager
 from io import BytesIO
 import sqlite3
 from subprocess import PIPE, Popen
-import sqlite3
 import sys
 from threading import Event, Thread, current_thread
+from time import monotonic, sleep
 from urllib.parse import parse_qs, urlsplit
 import wave
 from zipfile import ZipFile
@@ -52,9 +52,9 @@ def sign_in(page, url):
     page.get_by_role("button", name="Sign in").click()
 
 
-def save_text_document(page, text):
+def save_text_document(page, text, *, name="reading.txt"):
     page.get_by_label("Document").set_input_files({
-        "name": "reading.txt", "mimeType": "text/plain", "buffer": text.encode("utf-8"),
+        "name": name, "mimeType": "text/plain", "buffer": text.encode("utf-8"),
     })
     page.get_by_role("button", name="Preview document").click()
     page.get_by_role("button", name="Save document").click()
@@ -93,10 +93,23 @@ def test_owner_previews_and_saves_markdown_on_mobile(page, running_library):
         assert page.request.get(download.value.url, max_redirects=0).status == 302
 
 
-def docx_bytes(body, **parts):
+def docx_bytes(body, *, content_types=True, relationship_target="word/document.xml", **parts):
     namespace = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
     buffer = BytesIO()
     with ZipFile(buffer, "w") as archive:
+        if content_types:
+            archive.writestr("[Content_Types].xml", '''
+                <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+                  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+                  <Default Extension="xml" ContentType="application/xml"/>
+                  <Default Extension="bin" ContentType="application/octet-stream"/>
+                  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+                </Types>''')
+        if relationship_target is not None:
+            archive.writestr("_rels/.rels", f'''
+                <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="{relationship_target}"/>
+                </Relationships>''')
         archive.writestr("word/document.xml", f'<w:document xmlns:w="{namespace}"><w:body>{body}</w:body></w:document>')
         for name, xml in parts.items():
             archive.writestr(f"word/{name}.xml", xml.replace("WORD_NAMESPACE", namespace))
@@ -184,6 +197,11 @@ def test_owner_can_cancel_and_deliberately_reimport_literal_text(page, running_l
     ("table.md", b"a | b\n-- | --\nc | d", "Markdown tables are not supported."),
     ("broken.txt", b"\xff", "The document must contain valid UTF-8 text."),
     ("blank.txt", b" \n", "The document is empty."),
+    ("blank.md", b"---\n\n[reference]: https://example.com\n", "The document is empty."),
+    *(("invalid-package.docx", docx_bytes('<w:p><w:r><w:t>Text</w:t></w:r></w:p>', **options),
+       "The DOCX file is invalid or unreadable.") for options in (
+        {"content_types": False}, {"relationship_target": None}, {"relationship_target": "word/missing.xml"},
+    )),
     ("table.docx", docx_bytes('<w:p><w:r><w:t>Some text</w:t></w:r></w:p><w:tbl/>'),
      "DOCX tables are not supported."),
     ("broken.docx", b"not a zip", "The DOCX file is invalid or unreadable."),
@@ -298,7 +316,7 @@ def test_uploaded_reading_and_assets_expire_at_the_new_deadline(
     now = 1_800_000_000
     day = 86400
     original = b"A Reading to narrate."
-    config = {"TRASH_CLOCK": lambda: now}
+    config = {"TRASH_CLOCK": lambda: now, "TRASH_SWEEP_INTERVAL": 0.05}
 
     def assert_storage_empty():
         # HTTP 404s alone cannot distinguish byte cleanup from access restrictions.
@@ -338,6 +356,15 @@ def test_uploaded_reading_and_assets_expire_at_the_new_deadline(
 
         if not restart_at_deadline:
             now += 30 * day - 1  # Exactly the second deadline while the server is running.
+            deadline = monotonic() + 2
+            while True:
+                try:
+                    assert_storage_empty()
+                    break
+                except AssertionError:
+                    if monotonic() >= deadline:
+                        raise
+                    sleep(0.02)
             assert page.request.post(f"{url}{path}/restore", form={"csrf_token": csrf}).status == 404
             assert_storage_empty()
 

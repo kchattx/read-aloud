@@ -1,5 +1,7 @@
 from itertools import groupby
+from pathlib import PurePosixPath
 import re
+from urllib.parse import unquote, urlsplit
 from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile, ZipFile
 from zlib import error as CompressionError
@@ -12,12 +14,50 @@ class InvalidDocx(ValueError):
     pass
 
 
+CONTENT_TYPES = "{http://schemas.openxmlformats.org/package/2006/content-types}"
+RELATIONSHIPS = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+OFFICE_DOCUMENT_TYPES = {
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument",
+    "http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument",
+}
+MAIN_DOCUMENT_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
+
+
+def _main_document_path(archive):
+    types = _xml(archive, "[Content_Types].xml")
+    relationships = _xml(archive, "_rels/.rels")
+    if types.tag != CONTENT_TYPES + "Types" or relationships.tag != RELATIONSHIPS + "Relationships":
+        raise ValueError("Invalid OPC package metadata")
+    links = [link for link in relationships.findall(RELATIONSHIPS + "Relationship")
+             if link.get("Type") in OFFICE_DOCUMENT_TYPES]
+    if len(links) != 1 or links[0].get("TargetMode", "Internal") != "Internal":
+        raise ValueError("Expected one internal main document relationship")
+    target = urlsplit(links[0].get("Target", ""))
+    path = unquote(target.path).removeprefix("/")
+    if (target.scheme or target.netloc or target.query or target.fragment or "\\" in path
+            or any(segment in {"", ".", ".."} for segment in path.split("/"))):
+        raise ValueError("Invalid main document target")
+    overrides = [part.get("ContentType") for part in types.findall(CONTENT_TYPES + "Override")
+                 if unquote(part.get("PartName", "")) == "/" + path]
+    extension = PurePosixPath(path).suffix.removeprefix(".").lower()
+    defaults = [part.get("ContentType") for part in types.findall(CONTENT_TYPES + "Default")
+                if part.get("Extension", "").lower() == extension]
+    if (overrides or defaults) != [MAIN_DOCUMENT_TYPE]:
+        raise ValueError("Missing or invalid main document content type")
+    return path
+
+
 def read_docx(stream):
     try:
         with ZipFile(stream) as archive:
-            document = _part(archive, "document", required=True)
-            styles = _part(archive, "styles")
-            numbering = _part(archive, "numbering")
+            path = _main_document_path(archive)
+            document = _xml(archive, path)
+            directory = PurePosixPath(path).parent
+            styles_path = str(directory / "styles.xml")
+            numbering_path = str(directory / "numbering.xml")
+            names = archive.namelist()
+            styles = _xml(archive, styles_path) if styles_path in names else None
+            numbering = _xml(archive, numbering_path) if numbering_path in names else None
     except (BadZipFile, LookupError, ValueError, ParseError, DefusedXmlException,
             RuntimeError, CompressionError, EOFError) as error:
         raise InvalidDocx("The DOCX file is invalid or unreadable.") from error
@@ -31,12 +71,9 @@ def read_docx(stream):
     return _BodyMarkdown(namespace + "}", styles, numbering).convert(document)
 
 
-def _part(archive, name, required=False):
-    path = f"word/{name}.xml"
-    if required or path in archive.namelist():
-        with archive.open(path) as file:
-            return parse(file, forbid_dtd=True).getroot()
-    return None
+def _xml(archive, path):
+    with archive.open(path) as file:
+        return parse(file, forbid_dtd=True).getroot()
 
 
 class _BodyMarkdown:

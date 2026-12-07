@@ -6,6 +6,8 @@
 
   function decorateMarkdown(track, makeSentence) {
     const text = track.flat().map(part => typeof part === 'string' ? part : part.text).join('');
+    // Older tracks included the renderer's final block terminator.
+    if (text === article.textContent + '\n') article.append('\n');
     if (article.textContent !== text) throw new Error('Timings do not match the rendered Reading');
     const walker = document.createTreeWalker(article, NodeFilter.SHOW_TEXT);
     const nodes = [];

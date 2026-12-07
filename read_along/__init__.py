@@ -5,9 +5,10 @@ from datetime import datetime, timezone
 from functools import partial, wraps
 from io import BytesIO
 from pathlib import Path
-from threading import Thread
+from threading import Event, Lock, Thread
 from time import time
 from urllib.parse import quote
+from weakref import finalize, ref
 
 from flask import Flask, Response, abort, jsonify, redirect, render_template, request, send_file, session, stream_with_context, url_for
 from werkzeug.exceptions import RequestEntityTooLarge
@@ -43,6 +44,20 @@ def require_csrf():
         abort(400)
 
 
+def sweep_trash(app_ref, stop, interval):
+    while not stop.wait(interval):
+        app = app_ref()
+        if app is None:
+            return
+        try:
+            with app.app_context():
+                readings.expire_trash(int(app.config["TRASH_CLOCK"]()))
+        except Exception:
+            app.logger.exception("Trash cleanup failed")
+        finally:
+            del app  # Do not keep an abandoned app alive between sweeps.
+
+
 def create_app(config=None):
     app = Flask(__name__)
     app.config.from_mapping(
@@ -55,6 +70,7 @@ def create_app(config=None):
         NARRATION_TRANSCRIBER=None,
         NARRATION_ALIGNER=None,
         TRASH_CLOCK=time,
+        TRASH_SWEEP_INTERVAL=60,
     )
     app.config.from_prefixed_env(prefix="READ_ALONG")
     if config is not None:
@@ -72,8 +88,29 @@ def create_app(config=None):
         readings.expire_trash(int(app.config["TRASH_CLOCK"]()))
     app.jinja_env.globals["csrf_token"] = csrf_token
 
+    interval = float(app.config["TRASH_SWEEP_INTERVAL"])
+    if not math.isfinite(interval) or interval <= 0:
+        raise ValueError("TRASH_SWEEP_INTERVAL must be positive and finite.")
+    sweep_lock = Lock()
+    sweep_pid = None
+
+    def start_trash_sweeper():
+        nonlocal sweep_pid
+        if sweep_pid != os.getpid():
+            with sweep_lock:
+                if sweep_pid != os.getpid():
+                    stop = Event()
+                    finalize(app, stop.set)
+                    Thread(target=sweep_trash, args=(ref(app), stop, interval),
+                           name="trash-cleanup", daemon=True).start()
+                    sweep_pid = os.getpid()
+
+    start_trash_sweeper()
+
     @app.before_request
     def expire_trash():
+        # Threads do not survive a preloaded WSGI app being forked into workers.
+        start_trash_sweeper()
         if session.get("owner") and request.endpoint != "static":
             readings.expire_trash(int(app.config["TRASH_CLOCK"]()))
 
@@ -117,7 +154,7 @@ def create_app(config=None):
         if saved is None:
             abort(404)
         document = documents.for_reading(reading_id)
-        text_format = document["text_format"] if document else "plain"
+        text_format = documents.display_format(document)
         narration = readings.narration_status(reading_id)
         source = saved["original_text"]
         rendered = documents.render_text(source, text_format)
@@ -148,11 +185,10 @@ def create_app(config=None):
             if any(ord(character) < 32 or ord(character) == 127 for character in filename):
                 raise documents.InvalidDocument("The document filename contains invalid characters.")
             token = documents.stage_document(filename, upload.stream)
-        except RequestEntityTooLarge:
-            return render_template("library.html", readings=readings.list_readings(),
-                                   error="An import may contain at most 1 GB (1,000,000,000 bytes)."), 413
-        except documents.InvalidDocument as error:
-            return render_template("library.html", readings=readings.list_readings(), error=str(error)), 400
+        except (RequestEntityTooLarge, documents.InvalidDocument) as error:
+            oversized = isinstance(error, RequestEntityTooLarge)
+            message = documents.UPLOAD_LIMIT_MESSAGE if oversized else str(error)
+            return render_template("library.html", readings=readings.list_readings(), error=message), 413 if oversized else 400
         return redirect(url_for("preview_document", token=token), code=303)
 
     @app.route("/documents/<token>", methods=["GET", "POST"])
@@ -297,7 +333,7 @@ def create_app(config=None):
         if saved is None:
             abort(404)
         document = documents.for_reading(reading_id)
-        text = spoken_text(saved["original_text"], document["text_format"] if document else "plain")
+        text = spoken_text(saved["original_text"], documents.display_format(document))
         if len(text) > MAX_SPOKEN_CODE_POINTS:
             abort(422, description=LIMIT_MESSAGE)
         provider = app.config["NARRATION_SYNTHESIZER"]

@@ -1,12 +1,18 @@
 import re
+from hashlib import sha256
+from http.client import HTTPConnection
+from threading import Thread
 import wave
 from io import BytesIO
+from zipfile import ZipFile
 from time import monotonic, sleep
 
 import pytest
 from werkzeug.security import generate_password_hash
+from werkzeug.serving import make_server
 
 from read_along import create_app
+from test_library import docx_bytes
 
 
 AGENT = {"Authorization": "Bearer agent-test-token"}
@@ -65,6 +71,81 @@ def upload_reading(owner, text):
     saved = owner.post(preview.headers["Location"], data={"csrf_token": csrf, "action": "save"})
     assert saved.status_code == 303
     return saved.headers["Location"]
+
+
+def test_real_upload_byte_boundary(configured_app, tmp_path):
+    app = configured_app()
+    owner = sign_in(app)
+    csrf = re.search(r'name="csrf_token" value="([^"]+)"', owner.get("/").text)[1]
+    cookie = owner.get_cookie(app.config["SESSION_COOKIE_NAME"])
+    path = tmp_path / "limit.docx"
+    path.write_bytes(docx_bytes('<w:p><w:r><w:t>Boundary text.</w:t></w:r></w:p>'))
+    # A valid OPC package with a stored, ignored binary part. A stored entry
+    # adds a 30-byte local and 46-byte central header, each with the filename.
+    part_name = "word/media/padding.bin"
+    block = bytes(1024 * 1024)
+    remaining = 1_000_000_000 - path.stat().st_size - 76 - 2 * len(part_name)
+    with ZipFile(path, "a") as archive, archive.open(part_name, "w") as part:
+        while remaining:
+            chunk = block[:min(remaining, len(block))]
+            part.write(chunk)
+            remaining -= len(chunk)
+    assert path.stat().st_size == 1_000_000_000
+
+    prefix = (f'--boundary\r\nContent-Disposition: form-data; name="csrf_token"\r\n\r\n{csrf}\r\n'
+              '--boundary\r\nContent-Disposition: form-data; name="document"; filename="limit.docx"\r\n\r\n').encode()
+    suffix = b'\r\n--boundary--\r\n'
+
+    def multipart():
+        yield prefix
+        with path.open("rb") as file:
+            yield from iter(lambda: file.read(len(block)), b"")
+        yield suffix
+
+    server = make_server("127.0.0.1", 0, app)
+    thread = Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        for size, status in [(1_000_000_000, 303), (1_000_000_001, 400)]:
+            assert path.stat().st_size == size
+            connection = HTTPConnection("127.0.0.1", server.server_port, timeout=120)
+            try:
+                connection.request("POST", "/documents", body=multipart(), headers={
+                    "Cookie": f"{cookie.key}={cookie.value}",
+                    "Content-Type": "multipart/form-data; boundary=boundary",
+                    "Content-Length": str(len(prefix) + size + len(suffix)),
+                })
+                response = connection.getresponse()
+                assert response.status == status
+                if status == 400:
+                    assert b"at most 1 GB" in response.read()
+                    assert re.findall(r'<a href="(/readings/\d+)">', owner.get("/").text) == [saved.location]
+                    continue
+                preview = response.getheader("Location")
+                assert "Boundary text." in owner.get(preview).text
+                saved = owner.post(preview, data={"csrf_token": csrf, "action": "save"})
+                assert saved.status_code == 303
+                assert "Boundary text." in owner.get(saved.location).text
+                with path.open("rb") as file:
+                    expected = sha256()
+                    for chunk in iter(lambda: file.read(len(block)), b""):
+                        expected.update(chunk)
+                with owner.get(saved.location + "/original", buffered=False) as original:
+                    assert original.content_length == size
+                    actual = sha256()
+                    for chunk in original.response:
+                        actual.update(chunk)
+                    assert actual.digest() == expected.digest()
+                with ZipFile(path, "a") as archive:
+                    archive.comment = b"+"
+            finally:
+                connection.close()
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+        path.unlink()
+        (tmp_path / "library.sqlite3").unlink()
 
 
 def test_agent_credential_cannot_read_or_use_owner_library(configured_app):

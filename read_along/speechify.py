@@ -1,7 +1,7 @@
 """Speechify timestamped synthesis, with an injectable SSE transport."""
 
 import base64
-from contextlib import closing
+from contextlib import closing, nullcontext
 import json
 import math
 import re
@@ -82,6 +82,22 @@ def collect(lines):
                 raise ValueError('Expected nonempty 16-bit PCM')
             return pcm, marks, event.get('audio_duration_ms')
     raise ValueError('Speechify stream ended before speech.done')
+
+
+class _Cancelled(Exception):
+    pass
+
+
+def _interruptible_lines(lines, cancelled):
+    # A blocking transport read must return before this worker can close it.
+    while not cancelled():
+        line = next(lines, None)
+        if cancelled():
+            break
+        if line is None:
+            return
+        yield line
+    raise _Cancelled
 
 
 def iter_request_chunks(text, budget):
@@ -172,11 +188,13 @@ class Speechify:
                 return None
             sample_offset = len(assembled) // 2
             lines = iter(self.stream(chunk))
-            if hasattr(lines, 'close'):
-                with closing(lines):
-                    pcm, marks, reported_ms = collect(lines)
-            else:
-                pcm, marks, reported_ms = collect(lines)
+            try:
+                with closing(lines) if hasattr(lines, 'close') else nullcontext():
+                    pcm, marks, reported_ms = collect(
+                        _interruptible_lines(lines, cancelled) if cancelled is not None else lines
+                    )
+            except _Cancelled:
+                return None
             frames = len(pcm) // 2
             mapped = map_marks(chunk, marks, frames, sample_offset)
             if self.observe is not None:
