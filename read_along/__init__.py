@@ -15,6 +15,7 @@ from werkzeug.security import check_password_hash
 from werkzeug.utils import secure_filename
 
 from . import documents, readings, speechify, verification
+from .narration import LIMIT_MESSAGE, MAX_SPOKEN_CODE_POINTS, spoken_text
 
 
 def owner_required(view):
@@ -180,12 +181,18 @@ def create_app(config=None):
         document = documents.for_reading(reading_id)
         text_format = document["text_format"] if document else "plain"
         narration = readings.narration_status(reading_id)
+        source = saved["original_text"]
+        rendered = documents.render_text(source, text_format)
+        too_long = narration != "available" and len(
+            spoken_text(source, text_format, rendered=rendered)
+        ) > MAX_SPOKEN_CODE_POINTS
         return render_template(
             "reading.html", reading=saved, narration=narration,
             document=document,
-            rendered_text=documents.render_text(saved["original_text"], text_format),
+            rendered_text=rendered,
             playback_position=readings.playback_position(reading_id) if narration == "available" else 0,
             narration_enabled=app.config["NARRATION_SYNTHESIZER"] is not None,
+            narration_limit_message=LIMIT_MESSAGE if too_long else None,
         )
 
     @app.post("/documents")
@@ -351,6 +358,10 @@ def create_app(config=None):
         saved = readings.get_reading(reading_id)
         if saved is None:
             abort(404)
+        document = documents.for_reading(reading_id)
+        text = spoken_text(saved["original_text"], document["text_format"] if document else "plain")
+        if len(text) > MAX_SPOKEN_CODE_POINTS:
+            abort(422, description=LIMIT_MESSAGE)
         provider = app.config["NARRATION_SYNTHESIZER"]
         if provider is None:
             abort(503)
@@ -358,7 +369,7 @@ def create_app(config=None):
 
         def run_attempt():
             try:
-                synthesize(reading_id, saved["original_text"], provider, attempt)
+                synthesize(reading_id, text, provider, attempt)
             finally:
                 attempt.close()
 

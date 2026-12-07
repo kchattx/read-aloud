@@ -15,5 +15,5 @@ article.markdown { white-space: normal; }
 article.markdown pre { white-space: pre-wrap; }
 article.markdown img { max-width: 100%; }
 .seek-sentence { cursor: pointer; }
-.seek-sentence [aria-current="true"] { background: Highlight; color: HighlightText; }
+article [aria-current="true"] { background: Highlight; color: HighlightText; }
 #follow-sentence { position: sticky; top: 0.5rem; z-index: 1; }

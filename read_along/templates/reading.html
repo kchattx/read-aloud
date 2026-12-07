@@ -24,7 +24,9 @@
   {% elif narration == 'interrupted' %}
     <p role="status">Narration interrupted.</p>
   {% endif %}
-  {% if narration_enabled and narration in (none, 'interrupted') %}
+  {% if narration_limit_message %}
+    <p>{{ narration_limit_message }}</p>
+  {% elif narration_enabled and narration in (none, 'interrupted') %}
     <form method="post" action="{{ url_for('request_narration', reading_id=reading.id) }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       {% if narration == 'interrupted' %}
