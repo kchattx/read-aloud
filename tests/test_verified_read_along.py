@@ -24,6 +24,69 @@ def synthesis(_text):
     return synthetic_wav("A Reading to narrate.")
 
 
+def save_upload(page, url, name, text):
+    sign_in(page, url)
+    page.get_by_label("Document").set_input_files({
+        "name": name, "mimeType": "text/plain", "buffer": text.encode("utf-8"),
+    })
+    page.get_by_role("button", name="Preview document").click()
+    page.get_by_role("button", name="Save document").click()
+
+
+def test_verified_markdown_preserves_formatting_while_highlighting_and_seeking(page, running_library):
+    destination = "https://example.com/" + "x" * 10_000
+
+    def narrate(text):
+        assert text == "A bold word.\nThen leave.\n"
+        return synthesis(text)
+
+    with running_library(NARRATION_SYNTHESIZER=narrate,
+                         NARRATION_TRANSCRIBER=lambda _: "A bold word. Then leave.",
+                         NARRATION_ALIGNER=lambda *_: [(i, i + 1) for i in range(5)]) as url:
+        save_upload(page, url, "reading.md", f"## A **bold** word.\n\nThen [leave]({destination}).")
+        page.get_by_role("button", name="Request narration").click()
+        page.wait_for_function("async () => (await fetch(location.pathname + '/audio.wav')).status === 200", timeout=5000)
+        page.reload()
+        expect(page.get_by_text("Verified read-along is available.")).to_be_visible()
+        heading = page.get_by_role("heading", name="A bold word.")
+        expect(heading.locator("strong")).to_have_text("bold")
+        expect(page.get_by_role("link", name="leave")).to_have_attribute("href", destination)
+        audio = page.get_by_label("Playable audio")
+        audio.evaluate("audio => audio.currentTime = 1.5")
+        expect(heading.get_by_text("bold", exact=True)).to_have_attribute("aria-current", "true")
+        page.get_by_role("button", name="Then leave.", exact=True).tap()
+        expect(page.get_by_text("Then", exact=True)).to_have_attribute("aria-current", "true")
+        assert 3 <= audio.evaluate("audio => audio.currentTime") < 4
+
+
+@pytest.mark.parametrize("size", [10_000, 10_001])
+def test_narration_limit_counts_unicode_and_whitespace(page, running_library, size):
+    text = "𐐀 " * 4_999 + "𐐀" + " " * (size - 9_999)
+    calls = []
+
+    def narrate(spoken):
+        calls.append(spoken)
+        return synthesis(spoken)
+
+    with running_library(NARRATION_SYNTHESIZER=narrate) as url:
+        save_upload(page, url, "reading.txt", text)
+        assert page.locator("article").text_content() == text
+        button = page.get_by_role("button", name="Request narration")
+        if size == 10_000:
+            button.click()
+            page.wait_for_function("async () => (await fetch(location.pathname + '/audio.wav')).status === 200")
+            assert calls == [text]
+        else:
+            token = page.locator('input[name="csrf_token"]').last.input_value()
+            response = page.request.post(f"{page.url}/narration", form={"csrf_token": token}, max_redirects=0)
+            assert response.status == 422
+            assert "10,000" in response.text()
+            expect(page.get_by_text("Narration unavailable", exact=False)).to_contain_text("10,000")
+            expect(button).to_have_count(0)
+            assert page.request.get(f"{page.url}/audio.wav").status == 404
+            assert calls == []
+
+
 def test_owner_can_download_unverified_playable_audio(page, running_library):
     with running_library(NARRATION_SYNTHESIZER=synthesis) as url:
         open_narrated_reading(page, url)
