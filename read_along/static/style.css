@@ -11,6 +11,9 @@ textarea { width: 100%; min-height: 10rem; resize: vertical; }
 button { justify-self: start; min-height: 44px; }
 li a { display: inline-block; padding: 0.5rem 0; }
 article { white-space: pre-wrap; }
+article.markdown { white-space: normal; }
+article.markdown pre { white-space: pre-wrap; }
+article.markdown img { max-width: 100%; }
 .seek-sentence { cursor: pointer; }
 .seek-sentence [aria-current="true"] { background: Highlight; color: HighlightText; }
 #follow-sentence { position: sticky; top: 0.5rem; z-index: 1; }

@@ -150,11 +150,18 @@ def list_readings():
     """).fetchall()
 
 
-def get_reading(reading_id):
-    return database().execute(
+def get_reading(reading_id, *, include_text=True):
+    saved = database().execute(
         "SELECT id, original_text, source_url FROM readings WHERE id = ?",
         (reading_id,),
     ).fetchone()
+    if saved is not None and include_text:
+        from . import documents
+
+        document = documents.for_reading(reading_id)
+        if document is not None:
+            return dict(saved, original_text=documents.document_text(document))
+    return saved
 
 
 def narration_status(reading_id):
