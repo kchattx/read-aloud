@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 from time import monotonic
@@ -37,6 +38,7 @@ def capture(args):
     args.out.mkdir(parents=True, exist_ok=False)
     manifest = dict(endpoint=ENDPOINT, model=MODEL, voice=VOICE, sample_rate=RATE,
                     reading=args.reading, source=source, reference=reference,
+                    started_at_utc=datetime.now(timezone.utc).isoformat(),
                     byte_limit=args.bytes, chunks=[], complete=False)
 
     def save():
