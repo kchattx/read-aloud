@@ -64,6 +64,8 @@ The clean control and expansion sample passed the exact normalized wording gate.
 
 Distinct prose failed the gate with 10 edits in 309 normalized words (1 omission, 2 insertions, 7 substitutions; 3.24% word error rate against source). Examples include `Mira` → `Mirra`, `Élodie` → `Ellity`, and `Across` → `A cross` at the join (55.627 s). Some differences could be recognition or spelling errors; the audio has not been adjudicated. A reported discrepancy should leave Playable audio available without Verified read-along. These observations do not justify adding fuzzy matches to the wording gate.
 
+Medium also failed the wording gate: 13 edits in 900 normalized words (0 omissions, 1 insertion, 12 substitutions; 1.44% word error rate against source).
+
 ### Timing and launch decision
 
 No human listening or blind waveform annotation was performed here, so no audible word timing errors, join failures, consistency judgments, or launch limits can be established from this run. As a diagnostic only, for the expansion sample the provider's `$12.` ends at 2,284 ms while Whisper's formatted `$12.` ends at 1,280 ms. The same WAV has very low RMS from 1,800–2,300 ms (all five 100-ms windows below 40 on the 16-bit scale). This gives a concrete interval to review for pause allocation or timestamp error; neither the waveform energy nor Whisper's formatted token boundaries establish the audible end of “dollars.” Do not use ASR timestamps as manual anchors. The 18,742-byte success is an assembly stress observation, not a supported Reading limit. Human listening and blind start/end annotation are still required before choosing timing acceptance criteria and a supported launch length.
