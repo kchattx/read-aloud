@@ -77,9 +77,12 @@ def test_owner_narration_with_streamed_marks(page, running_library, outcome):
             expect(page.get_by_label('Playable audio')).to_be_visible()
             if outcome == 'verified':
                 expect(page.get_by_role('button', name='Then left.')).to_be_visible()
+                player = page.get_by_label('Playable audio')
+                player.evaluate("""audio => audio.addEventListener('seeking', () => {
+                    audio.dataset.seekTime = audio.currentTime;
+                }, {once: true})""")
                 page.get_by_role('button', name='Then left.').tap()
-                current = page.get_by_label('Playable audio').evaluate('audio => audio.currentTime')
-                assert current == pytest.approx(.6)
+                expect(player).to_have_attribute('data-seek-time', '0.6')
             else:
                 expect(page.get_by_text('Word timings are unusable.', exact=False)).to_be_visible()
                 expect(page.get_by_role('button', name='Then left.')).to_have_count(0)
