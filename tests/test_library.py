@@ -49,6 +49,106 @@ def sign_in(page, url):
     page.get_by_role("button", name="Sign in").click()
 
 
+def test_owner_previews_and_saves_markdown_on_mobile(page, running_library):
+    original = b"# A document\n\nAn **important** word.\n\n<script>not executable</script>\n"
+    with running_library(NARRATION_SYNTHESIZER=synthetic_wav) as url:
+        sign_in(page, url)
+        page.get_by_label("Document").set_input_files({
+            "name": "notes.md", "mimeType": "text/markdown", "buffer": original,
+        })
+        page.get_by_role("button", name="Preview document").click()
+        article = page.locator("article")
+        expect(article.get_by_role("heading", name="A document")).to_be_visible()
+        expect(article.locator("strong")).to_have_text("important")
+        expect(article.locator("script")).to_have_count(0)
+        preview = article.inner_html()
+        preview_url = page.url
+        page.get_by_role("button", name="Save document").click()
+        saved_url = page.url
+        expect(page.get_by_role("button", name="Request narration")).to_be_visible()
+        expect(page.get_by_label("Playable audio")).to_have_count(0)
+        assert article.inner_html() == preview
+        page.goto(preview_url)
+        assert page.url == saved_url
+        page.get_by_role("link", name="Back to Library").click()
+        page.get_by_role("link", name="# A document", exact=False).click()
+        assert article.inner_html() == preview
+        with page.expect_download() as download:
+            page.get_by_role("link", name="Download original").click()
+        assert download.value.suggested_filename == "notes.md"
+        assert download.value.path().read_bytes() == original
+        page.get_by_role("link", name="Back to Library").click()
+        page.get_by_role("button", name="Sign out").click()
+        assert page.request.get(download.value.url, max_redirects=0).status == 302
+
+
+def test_owner_can_cancel_and_deliberately_reimport_literal_text(page, running_library):
+    original = b"  # Literal\n\n**not bold**\n"
+    with running_library() as url:
+        sign_in(page, url)
+
+        def preview():
+            page.get_by_label("Document").set_input_files({
+                "name": "notes.txt", "mimeType": "text/plain", "buffer": original,
+            })
+            page.get_by_role("button", name="Preview document").click()
+            assert page.locator("article").text_content() == original.decode()
+
+        preview()
+        cancelled = page.url
+        page.get_by_role("button", name="Cancel", exact=True).click()
+        expect(page.get_by_text("No saved Readings yet.")).to_be_visible()
+        assert page.request.get(cancelled).status == 404
+
+        preview()
+        csrf = page.locator('input[name="csrf_token"]').last.input_value()
+        preview_url = page.url
+        page.get_by_role("button", name="Save document").click()
+        first = page.url
+        replay = page.request.post(preview_url, form={"action": "save", "csrf_token": csrf})
+        assert replay.url == first
+        page.get_by_role("link", name="Back to Library").click()
+        expect(page.get_by_role("link", name="# Literal", exact=False)).to_have_count(1)
+        preview()
+        page.get_by_role("button", name="Save document").click()
+        assert page.url != first
+        page.get_by_role("link", name="Back to Library").click()
+        expect(page.get_by_role("link", name="# Literal", exact=False)).to_have_count(2)
+
+
+@pytest.mark.parametrize(("name", "content", "error"), [
+    ("table.md", b"a | b\n-- | --\nc | d", "Markdown tables are not supported."),
+    ("broken.txt", b"\xff", "The document must contain valid UTF-8 text."),
+    ("blank.txt", b" \n", "The document is empty."),
+    ("unsupported.pdf", b"text", "Choose a Markdown or TXT document."),
+])
+def test_invalid_uploads_create_no_reading(page, running_library, name, content, error):
+    with running_library() as url:
+        sign_in(page, url)
+        page.get_by_label("Document").set_input_files({
+            "name": name, "mimeType": "application/octet-stream", "buffer": content,
+        })
+        page.get_by_role("button", name="Preview document").click()
+        expect(page.get_by_role("alert")).to_have_text(error)
+        expect(page.get_by_text("No saved Readings yet.")).to_be_visible()
+
+
+def test_upload_limit_counts_file_bytes_not_multipart_envelope(page, running_library, monkeypatch):
+    from read_along import documents
+
+    assert documents.MAX_UPLOAD_BYTES == 1_000_000_000
+    monkeypatch.setattr(documents, "MAX_UPLOAD_BYTES", 10)
+    with running_library() as url:
+        sign_in(page, url)
+        for content, message in [(b"12345678901", "An import may contain at most 1 GB"),
+                                 (b"1234567890", "Document preview")]:
+            page.get_by_label("Document").set_input_files({
+                "name": "limit.txt", "mimeType": "text/plain", "buffer": content,
+            })
+            page.get_by_role("button", name="Preview document").click()
+            expect(page.get_by_text(message, exact=False)).to_be_visible()
+
+
 def synthetic_wav(text):
     assert text == "A Reading to narrate."
     buffer = BytesIO()

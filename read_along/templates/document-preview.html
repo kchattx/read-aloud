@@ -1,0 +1,12 @@
+{% extends 'base.html' %}
+{% block title %}Document preview · Read Along{% endblock %}
+{% block content %}
+  <h1>Document preview</h1>
+  <p>{{ document.filename }}</p>
+  {% include 'reading-text.html' %}
+  <form method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button name="action" value="save">Save document</button>
+    <button name="action" value="cancel">Cancel</button>
+  </form>
+{% endblock %}

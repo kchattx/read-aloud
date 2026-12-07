@@ -7,12 +7,14 @@ from io import BytesIO
 from pathlib import Path
 from threading import Thread
 from time import time
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
-from flask import Flask, abort, jsonify, redirect, render_template, request, send_file, session, url_for
+from flask import Flask, Response, abort, jsonify, redirect, render_template, request, send_file, session, stream_with_context, url_for
+from werkzeug.exceptions import RequestEntityTooLarge
 from werkzeug.security import check_password_hash
+from werkzeug.utils import secure_filename
 
-from . import readings, speechify, verification
+from . import documents, readings, speechify, verification
 
 
 def owner_required(view):
@@ -76,6 +78,9 @@ def create_app(config=None):
         raise RuntimeError("Configure READ_ALONG_SECRET_KEY and READ_ALONG_OWNER_PASSWORD_HASH.")
     Path(app.config["DATABASE"]).parent.mkdir(parents=True, exist_ok=True)
     readings.init_database(app.config["DATABASE"])
+    with app.app_context():
+        with readings.database() as db:
+            documents.init_database(db)
     app.teardown_appcontext(readings.close_database)
     app.jinja_env.globals["csrf_token"] = csrf_token
 
@@ -172,12 +177,79 @@ def create_app(config=None):
         saved = readings.get_reading(reading_id)
         if saved is None:
             abort(404)
+        document = documents.for_reading(reading_id)
+        text_format = document["text_format"] if document else "plain"
         narration = readings.narration_status(reading_id)
         return render_template(
             "reading.html", reading=saved, narration=narration,
+            document=document,
+            rendered_text=documents.render_text(saved["original_text"], text_format),
             playback_position=readings.playback_position(reading_id) if narration == "available" else 0,
             narration_enabled=app.config["NARRATION_SYNTHESIZER"] is not None,
         )
+
+    @app.post("/documents")
+    @owner_required
+    def upload_document():
+        # Allow for the multipart envelope in addition to the exact file-byte limit.
+        request.max_content_length = documents.MAX_UPLOAD_BYTES + 1024 * 1024
+        try:
+            require_csrf()
+            files = list(request.files.items(multi=True))
+            if len(files) != 1 or files[0][0] != "document" or not files[0][1].filename:
+                raise documents.InvalidDocument("Choose exactly one document.")
+            upload = files[0][1]
+            filename = upload.filename.replace("\\", "/").rsplit("/", 1)[-1]
+            if any(ord(character) < 32 or ord(character) == 127 for character in filename):
+                raise documents.InvalidDocument("The document filename contains invalid characters.")
+            token = documents.stage_document(filename, upload.stream)
+        except RequestEntityTooLarge:
+            return render_template("library.html", readings=readings.list_readings(),
+                                   error="An import may contain at most 1 GB (1,000,000,000 bytes)."), 413
+        except documents.InvalidDocument as error:
+            return render_template("library.html", readings=readings.list_readings(), error=str(error)), 400
+        return redirect(url_for("preview_document", token=token), code=303)
+
+    @app.route("/documents/<token>", methods=["GET", "POST"])
+    @owner_required
+    def preview_document(token):
+        if request.method == "POST":
+            require_csrf()
+            if request.form.get("action") == "cancel":
+                documents.cancel_document(token)
+                return redirect(url_for("library"), code=303)
+            if request.form.get("action") != "save":
+                abort(400)
+            reading_id = documents.save_document(token)
+            if reading_id is None:
+                abort(404)
+            return redirect(url_for("reading", reading_id=reading_id), code=303)
+        document = documents.preview(token)
+        if document is None:
+            abort(404)
+        if document["reading_id"] is not None:
+            return redirect(url_for("reading", reading_id=document["reading_id"]), code=303)
+        return render_template("document-preview.html", document=document,
+                               rendered_text=documents.render_text(documents.document_text(document), document["text_format"]))
+
+    @app.get("/readings/<int:reading_id>/original")
+    @owner_required
+    def reading_original(reading_id):
+        if readings.get_reading(reading_id, include_text=False) is None:
+            abort(404)
+        document = documents.for_reading(reading_id)
+        if document is None:
+            abort(404)
+        response = Response(stream_with_context(documents.original_chunks(document)), mimetype="application/octet-stream")
+        filename = document["filename"]
+        if filename.isascii():
+            response.headers.set("Content-Disposition", "attachment", filename=filename)
+        else:
+            response.headers.set("Content-Disposition", "attachment", filename=secure_filename(filename) or "document",
+                                 **{"filename*": "UTF-8''" + quote(filename, safe="")})
+        response.content_length = document["byte_count"]
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
 
     @app.get("/trash")
     @owner_required
