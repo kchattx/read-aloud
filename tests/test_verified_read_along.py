@@ -23,6 +23,51 @@ def synthesis(_text):
     return synthetic_wav("A Reading to narrate.")
 
 
+def test_sentence_tap_takes_over_resume_position(page, new_context, running_library):
+    with running_library(NARRATION_SYNTHESIZER=synthesis,
+                         NARRATION_TRANSCRIBER=lambda _: TRANSCRIPT,
+                         NARRATION_ALIGNER=lambda *_: TIMINGS) as url:
+        open_narrated_reading(page, url)
+        reading_url = page.url
+        progress_url = f"{reading_url}/progress"
+        page.wait_for_function("async () => (await fetch(location.pathname + '/audio.wav')).ok")
+        page.reload()
+        first = page.get_by_label("Playable audio")
+        expect(first).to_have_js_property("duration", 10)
+        other = new_context().new_page()
+        sign_in(other, url)
+        with page.expect_response(progress_url):
+            first.evaluate("audio => audio.currentTime = 6")
+        with page.expect_response(progress_url):
+            first.evaluate("audio => audio.play()")
+
+        other.goto(reading_url)
+        second = other.get_by_label("Playable audio")
+        expect(second).to_have_js_property("duration", 10)
+        assert 6 <= second.evaluate("audio => audio.currentTime") < 7
+
+        # The passive restore must leave the first player's saves in control.
+        with page.expect_response(progress_url, timeout=3000):
+            first.evaluate("audio => audio.pause()")
+        position = first.evaluate("audio => audio.currentTime")
+        other.reload()
+        expect(second).to_have_js_property("currentTime", position)
+        with page.expect_response(progress_url):
+            first.evaluate("audio => audio.play()")
+
+        with other.expect_response(progress_url):
+            other.get_by_role("button", name="Then left.").tap()
+        assert not second.evaluate("audio => audio.paused")
+        assert not first.evaluate("audio => audio.paused")
+        with other.expect_response(progress_url, timeout=3000):
+            second.evaluate("audio => audio.pause()")
+        with page.expect_response(progress_url, timeout=3000):
+            first.evaluate("audio => audio.pause()")
+        other.reload()
+        expect(second).to_have_js_property("duration", 10)
+        assert 4 <= second.evaluate("audio => audio.currentTime") < 5
+
+
 def test_verified_read_along_unlocks_only_after_both_checks(page, running_library):
     transcribe = Event()
     align = Event()

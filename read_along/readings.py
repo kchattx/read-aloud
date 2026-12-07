@@ -54,6 +54,14 @@ def init_database(path):
                 track TEXT
             )
         """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS playback_control (
+                reading_id INTEGER PRIMARY KEY REFERENCES narrations(reading_id),
+                player TEXT NOT NULL,
+                claimed_at REAL NOT NULL,
+                sequence INTEGER NOT NULL
+            )
+        """)
 
 
 def database():
@@ -147,15 +155,31 @@ def playback_position(reading_id):
     return row["position"] if row else 0
 
 
-def save_playback_position(reading_id, position):
+def save_playback_position(reading_id, position, player, claimed_at, sequence, claim):
     db = database()
     with db:
-        result = db.execute("""
-            INSERT INTO playback_progress (reading_id, position)
-            SELECT reading_id, ? FROM narrations WHERE reading_id = ? AND status = 'available'
-            ON CONFLICT (reading_id) DO UPDATE SET position = excluded.position
-        """, (position, reading_id))
-    return result.rowcount == 1
+        if claim:
+            result = db.execute("""
+                INSERT INTO playback_control (reading_id, player, claimed_at, sequence)
+                SELECT reading_id, ?, ?, ? FROM narrations
+                WHERE reading_id = ? AND status = 'available'
+                ON CONFLICT (reading_id) DO UPDATE SET
+                    player = excluded.player, claimed_at = excluded.claimed_at, sequence = excluded.sequence
+                WHERE (excluded.claimed_at, excluded.player) > (playback_control.claimed_at, playback_control.player)
+            """, (player, claimed_at, sequence, reading_id))
+        else:
+            result = db.execute("""
+                UPDATE playback_control SET sequence = ?
+                WHERE reading_id = ? AND player = ? AND claimed_at = ? AND sequence < ?
+            """, (sequence, reading_id, player, claimed_at, sequence))
+        if result.rowcount:
+            db.execute("""
+                INSERT INTO playback_progress (reading_id, position) VALUES (?, ?)
+                ON CONFLICT (reading_id) DO UPDATE SET position = excluded.position
+            """, (reading_id, position))
+        return db.execute("""
+            SELECT 1 FROM narrations WHERE reading_id = ? AND status = 'available'
+        """, (reading_id,)).fetchone() is not None
 
 
 def finish_verification(reading_id, audio, status, track=None):
