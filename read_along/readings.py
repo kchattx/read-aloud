@@ -1,12 +1,14 @@
 import json
 import sqlite3
 from contextlib import closing
+from uuid import uuid4
 
 from flask import current_app, g
 
 
 def init_database(path):
     with closing(sqlite3.connect(path)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
         db.execute("""
             CREATE TABLE IF NOT EXISTS readings (
                 id INTEGER PRIMARY KEY,
@@ -17,10 +19,28 @@ def init_database(path):
         db.execute("""
             CREATE TABLE IF NOT EXISTS narrations (
                 reading_id INTEGER PRIMARY KEY REFERENCES readings(id),
-                status TEXT NOT NULL CHECK (status IN ('pending', 'available', 'failed')),
-                audio BLOB
+                status TEXT NOT NULL CHECK (status IN ('pending', 'available', 'failed', 'interrupted')),
+                audio BLOB,
+                attempt_id TEXT
             )
         """)
+        if "attempt_id" not in {column[1] for column in db.execute("PRAGMA table_info(narrations)")}:
+            # Keep dependent progress and verification tables pointing to narrations.
+            db.execute("""
+                CREATE TABLE upgraded_narrations (
+                    reading_id INTEGER PRIMARY KEY REFERENCES readings(id),
+                    status TEXT NOT NULL CHECK (status IN ('pending', 'available', 'failed', 'interrupted')),
+                    audio BLOB,
+                    attempt_id TEXT
+                )
+            """)
+            db.execute("""
+                INSERT INTO upgraded_narrations (reading_id, status, audio)
+                SELECT reading_id, status, audio FROM narrations
+            """)
+            db.execute("DROP TABLE narrations")
+            db.execute("ALTER TABLE upgraded_narrations RENAME TO narrations")
+        db.execute("UPDATE narrations SET status = 'interrupted' WHERE status = 'pending'")
         db.execute("""
             CREATE TABLE IF NOT EXISTS playback_progress (
                 reading_id INTEGER PRIMARY KEY REFERENCES narrations(reading_id),
@@ -80,26 +100,36 @@ def narration_status(reading_id):
     return row["status"] if row else None
 
 
-def begin_narration(reading_id):
+def begin_narration(reading_id, *, retry=False):
     db = database()
+    attempt_id = uuid4().hex
     with db:
-        result = db.execute(
-            "INSERT INTO narrations VALUES (?, 'pending', NULL) ON CONFLICT DO NOTHING",
-            (reading_id,),
-        )
-    return result.rowcount == 1
+        if retry:
+            result = db.execute("""
+                UPDATE narrations SET status = 'pending', attempt_id = ?
+                WHERE reading_id = ? AND status = 'interrupted'
+            """, (attempt_id, reading_id))
+        else:
+            result = db.execute("""
+                INSERT INTO narrations (reading_id, status, attempt_id)
+                VALUES (?, 'pending', ?) ON CONFLICT DO NOTHING
+            """, (reading_id, attempt_id))
+    return attempt_id if result.rowcount == 1 else None
 
 
-def finish_narration(reading_id, audio, *, checking=False):
+def finish_narration(reading_id, attempt_id, audio, *, checking=False):
     db = database()
     with db:
+        result = db.execute("""
+            UPDATE narrations SET status = ?, audio = ?
+            WHERE reading_id = ? AND status = 'pending' AND attempt_id = ?
+        """, ("available" if audio is not None else "failed", audio, reading_id, attempt_id))
+        if result.rowcount != 1:
+            return False
         db.execute("DELETE FROM verifications WHERE reading_id = ?", (reading_id,))
-        db.execute(
-            "UPDATE narrations SET status = ?, audio = ? WHERE reading_id = ?",
-            ("available" if audio is not None else "failed", audio, reading_id),
-        )
         if checking:
             db.execute("INSERT INTO verifications VALUES (?, 'checking', NULL)", (reading_id,))
+    return True
 
 
 def playable_audio(reading_id):
