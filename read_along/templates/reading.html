@@ -4,5 +4,19 @@
   <a href="{{ url_for('library') }}">Back to Library</a>
   <h1>Reading</h1>
   {% if reading.source_url %}<p><a href="{{ reading.source_url }}">Source page</a></p>{% endif %}
+  {% if narration == 'available' %}
+    <p role="status">Narration available.</p>
+    <audio controls preload="metadata" aria-label="Playable audio" src="{{ url_for('reading_audio', reading_id=reading.id) }}"></audio>
+  {% elif narration == 'pending' %}
+    <p role="status">Narration pending.</p>
+    <a href="{{ url_for('reading', reading_id=reading.id) }}">Check narration status</a>
+  {% elif narration == 'failed' %}
+    <p role="status">Narration failed. Retry is unavailable.</p>
+  {% elif narration_enabled %}
+    <form method="post" action="{{ url_for('request_narration', reading_id=reading.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button type="submit">Request narration</button>
+    </form>
+  {% endif %}
   <article>{{ reading.original_text }}</article>
 {% endblock %}

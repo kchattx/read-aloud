@@ -1,5 +1,7 @@
 from contextlib import contextmanager
-from threading import Thread
+from io import BytesIO
+from threading import Event, Thread
+import wave
 
 import pytest
 from playwright.sync_api import expect
@@ -15,7 +17,7 @@ def browser_context_args(playwright):
 @pytest.fixture
 def running_library(tmp_path):
     @contextmanager
-    def serve():
+    def serve(**config):
         from read_along import create_app
 
         app = create_app({
@@ -23,6 +25,7 @@ def running_library(tmp_path):
             "SECRET_KEY": "test-only-signing-key",
             "OWNER_PASSWORD_HASH": generate_password_hash("owner-test-password"),
             "SESSION_COOKIE_SECURE": False,
+            **config,
         })
         server = make_server("127.0.0.1", 0, app)
         thread = Thread(target=server.serve_forever)
@@ -41,6 +44,84 @@ def sign_in(page, url):
     page.goto(f"{url}/login")
     page.get_by_label("Password").fill("owner-test-password")
     page.get_by_role("button", name="Sign in").click()
+
+
+def synthetic_wav(text):
+    assert text == "A Reading to narrate."
+    buffer = BytesIO()
+    with wave.open(buffer, "wb") as audio:
+        audio.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+        audio.writeframes(b"\0\0" * 80000)
+    return buffer.getvalue()
+
+
+def check_narration_outcome(page, message):
+    for _ in range(10):
+        check = page.get_by_role("link", name="Check narration status")
+        if not check.count():
+            break
+        check.click()
+    expect(page.get_by_role("status")).to_have_text(message)
+
+
+def test_owner_can_play_and_seek_playable_audio(page, running_library):
+    with running_library(NARRATION_SYNTHESIZER=synthetic_wav) as url:
+        sign_in(page, url)
+        page.get_by_label("Reading text").fill("A Reading to narrate.")
+        page.get_by_role("button", name="Save Reading").click()
+        expect(page.get_by_label("Playable audio")).to_have_count(0)
+        page.get_by_role("button", name="Request narration").click()
+        check_narration_outcome(page, "Narration available.")
+        audio = page.get_by_label("Playable audio")
+        assert audio.evaluate("audio => audio.controls")
+        audio.evaluate("audio => audio.play()")
+        assert not audio.evaluate("audio => audio.paused")
+        audio.evaluate("audio => audio.pause()")
+        assert audio.evaluate("audio => audio.paused")
+        audio.evaluate("audio => audio.currentTime = 6")
+        page.wait_for_function("!document.querySelector('audio').seeking")
+        assert audio.evaluate("audio => audio.currentTime") == 6
+        media_url = audio.evaluate("audio => audio.src")
+        response = page.request.get(media_url, headers={"Range": "bytes=0-15"})
+        assert response.status == 206
+        assert response.body().startswith(b"RIFF")
+
+    with running_library() as url:
+        sign_in(page, url)
+        page.get_by_role("link", name="A Reading to narrate.").click()
+        expect(page.get_by_role("status")).to_have_text("Narration available.")
+        media_url = page.get_by_label("Playable audio").evaluate("audio => audio.src")
+        assert page.request.get(media_url).ok
+        narration_url = f"{page.url}/narration"
+        page.get_by_role("link", name="Back to Library").click()
+        page.get_by_role("button", name="Sign out").click()
+        assert page.request.get(media_url, max_redirects=0).status == 302
+        assert page.request.post(narration_url).status == 403
+
+
+def test_pending_narration_can_fail_without_losing_original_reading(page, running_library):
+    release = Event()
+
+    def fail(_text):
+        release.wait(10)
+        raise RuntimeError("synthesis unavailable")
+
+    with running_library(NARRATION_SYNTHESIZER=fail) as url:
+        sign_in(page, url)
+        original = "Original café text.\n\nKeep this paragraph."
+        page.get_by_label("Reading text").fill(original)
+        page.get_by_role("button", name="Save Reading").click()
+        assert page.request.post(f"{page.url}/narration").status == 400
+        try:
+            page.get_by_role("button", name="Request narration").click()
+            expect(page.get_by_role("status")).to_have_text("Narration pending.")
+            assert page.request.get(f"{page.url}/audio.wav").status == 404
+        finally:
+            release.set()
+        check_narration_outcome(page, "Narration failed. Retry is unavailable.")
+        assert page.get_by_role("article").text_content() == original
+        expect(page.get_by_label("Playable audio")).to_have_count(0)
+        expect(page.get_by_role("button", name="Request narration")).to_have_count(0)
 
 
 def test_owner_can_reopen_original_text_after_restart(page, running_library):

@@ -1,10 +1,12 @@
 import os
 import secrets
 from functools import wraps
+from io import BytesIO
 from pathlib import Path
+from threading import Thread
 from urllib.parse import urlsplit
 
-from flask import Flask, abort, redirect, render_template, request, session, url_for
+from flask import Flask, abort, redirect, render_template, request, send_file, session, url_for
 from werkzeug.security import check_password_hash
 
 from . import readings
@@ -51,6 +53,7 @@ def create_app(config=None):
         OWNER_PASSWORD_HASH=os.getenv("READ_ALONG_OWNER_PASSWORD_HASH"),
         SESSION_COOKIE_SECURE=True,
         SESSION_COOKIE_SAMESITE="Lax",
+        NARRATION_SYNTHESIZER=None,
     )
     app.config.from_prefixed_env(prefix="READ_ALONG")
     if config is not None:
@@ -121,6 +124,47 @@ def create_app(config=None):
         saved = readings.get_reading(reading_id)
         if saved is None:
             abort(404)
-        return render_template("reading.html", reading=saved)
+        return render_template(
+            "reading.html", reading=saved, narration=readings.narration_status(reading_id),
+            narration_enabled=app.config["NARRATION_SYNTHESIZER"] is not None,
+        )
+
+    def synthesize(reading_id, text, provider):
+        with app.app_context():
+            try:
+                audio = provider(text)
+                if not isinstance(audio, bytes) or not audio:
+                    raise ValueError("Expected nonempty WAV bytes")
+            except Exception:
+                app.logger.warning("Narration synthesis failed for Reading %s", reading_id)
+                audio = None
+            readings.finish_narration(reading_id, audio)
+
+    @app.post("/readings/<int:reading_id>/narration")
+    @owner_required
+    def request_narration(reading_id):
+        require_csrf()
+        saved = readings.get_reading(reading_id)
+        if saved is None:
+            abort(404)
+        provider = app.config["NARRATION_SYNTHESIZER"]
+        if provider is None:
+            abort(503)
+        if readings.begin_narration(reading_id):
+            worker = Thread(target=synthesize, args=(reading_id, saved["original_text"], provider),
+                            daemon=True)
+            try:
+                worker.start()
+            except RuntimeError:
+                readings.finish_narration(reading_id, None)
+        return redirect(url_for("reading", reading_id=reading_id), code=303)
+
+    @app.get("/readings/<int:reading_id>/audio.wav")
+    @owner_required
+    def reading_audio(reading_id):
+        audio = readings.playable_audio(reading_id)
+        if audio is None:
+            abort(404)
+        return send_file(BytesIO(audio), mimetype="audio/wav", conditional=True)
 
     return app
