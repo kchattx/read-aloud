@@ -35,4 +35,8 @@
     </form>
   {% endif %}
   {% include 'reading-text.html' %}
+  <form method="post" action="{{ url_for('trash_reading', reading_id=reading.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button>Move to Trash</button>
+  </form>
 {% endblock %}

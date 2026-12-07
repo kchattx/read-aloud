@@ -1,6 +1,7 @@
 """Speechify timestamped synthesis, with an injectable SSE transport."""
 
 import base64
+from contextlib import closing
 import json
 import math
 import re
@@ -163,12 +164,19 @@ class Speechify:
         self.byte_limit = byte_limit
         self.observe = observe
 
-    def __call__(self, text):
+    def __call__(self, text, *, cancelled=None):
         assembled = bytearray()
         intervals = []
         for start, chunk in iter_request_chunks(text, self.byte_limit):
+            if cancelled is not None and cancelled():
+                return None
             sample_offset = len(assembled) // 2
-            pcm, marks, reported_ms = collect(self.stream(chunk))
+            lines = iter(self.stream(chunk))
+            if hasattr(lines, 'close'):
+                with closing(lines):
+                    pcm, marks, reported_ms = collect(lines)
+            else:
+                pcm, marks, reported_ms = collect(lines)
             frames = len(pcm) // 2
             mapped = map_marks(chunk, marks, frames, sample_offset)
             if self.observe is not None:

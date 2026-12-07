@@ -1,0 +1,22 @@
+{% extends 'base.html' %}
+{% block title %}Trash · Read Along{% endblock %}
+{% block content %}
+  <a href="{{ url_for('library') }}">Back to Library</a>
+  <h1>Trash</h1>
+  {% if readings %}
+    <ul>
+      {% for reading in readings %}
+        <li>
+          <p>{{ reading.preview }}</p>
+          <p>Restore before {{ recovery_date(reading.recover_until) }}.</p>
+          <form method="post" action="{{ url_for('restore_reading', reading_id=reading.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button>Restore</button>
+          </form>
+        </li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <p>Trash is empty.</p>
+  {% endif %}
+{% endblock %}
