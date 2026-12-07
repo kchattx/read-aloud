@@ -27,6 +27,22 @@ it is pending. Each Reading gets one attempt; retry and regeneration are not
 supported. Synthesis runs in-process, so keep the app running until it finishes.
 Stopping the process mid-attempt can leave that Reading pending.
 
+## Submit from the homelab agent
+
+Set `READ_ALONG_AGENT_TOKEN` in the deployment's secret configuration and give the same token to the homelab agent. Generate a dedicated token with `uv run python -c 'import secrets; print("agent_" + secrets.token_urlsafe(32))'`. Send it only over HTTPS outside local development. To rotate or revoke it, replace or remove the setting and restart all app processes. When unset or empty, agent submissions are disabled.
+
+Send `POST /api/readings` with `Authorization: Bearer <token>`, `Content-Type: application/json`, and a body such as:
+
+```json
+{"original_text": "The text to save.", "source_url": "https://example.org/source"}
+```
+
+`original_text` must be a nonblank string and is saved verbatim. `source_url` may be omitted or `null`; otherwise it must be an absolute HTTP(S) URL with a hostname. Surrounding whitespace on the URL is stripped, and the server never fetches it. Extra fields are rejected. Numerical text limits are deferred to provider findings.
+
+Success returns `201` with `{"status":"saved"}`. It creates a Reading without starting narration, and returns no Reading ID or library link. Missing or invalid credentials return `401`; invalid submissions return `400`. Both errors have a JSON `error` message and create no Reading. Each successful POST creates a separate Reading, even for identical input. A retry after an ambiguous timeout can create a duplicate, so avoid automatic retries in that case.
+
+The bearer token grants submission only. Library access and future owner-only actions require the owner session.
+
 ## Verify
 
 ```sh
