@@ -1,9 +1,9 @@
 """Synthetic narration evaluation; no application or CI provider dependency."""
 
-import re
-import unicodedata
 from math import ceil, isfinite
 from statistics import median
+
+from narration_wording import spoken_words
 
 
 def chunks(paragraphs, byte_limit):
@@ -24,14 +24,6 @@ def chunks(paragraphs, byte_limit):
         text = source[start:end]
         result.append(dict(start=start, end=end, text=text, utf8_bytes=len(text.encode('utf-8'))))
     return result
-
-
-def spoken_words(text):
-    """Version 1: conservative, corpus-specific approved spoken forms."""
-    text = unicodedata.normalize('NFC', text).lower().replace('’', "'")
-    for pattern, expansion in [(r'\bdr\.', 'doctor'), (r'\$12(?![\w.,]\d|\w)', 'twelve dollars')]:
-        text = re.sub(pattern, expansion, text)
-    return re.findall(r"[^\W_]+(?:'[^\W_]+)*", text)
 
 
 def wording(reference, transcript):

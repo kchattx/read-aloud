@@ -38,9 +38,13 @@ Configure two optional `create_app` callables:
   out-of-bounds intervals disable synchronization.
 
 No live transcription provider is bundled. Without both checks, basic
-playback remains available. The pilot wording rules ignore case and ordinary
-punctuation and accept `Dr.` / “Doctor” and `$12` / “twelve dollars”; they do
-not attempt general number or date expansion. Sentence boundaries use basic
+playback remains available. The app and offline evaluator ignore case and ordinary
+punctuation when comparing wording. They expand `Dr.`, `Mr.`, `Mrs.`, and `Ms.`
+to “Doctor,” “Mister,” “Missus,” and “Miz,” including beside quotes or commas.
+Whole US dollar amounts up through billions expand in US English (`$1` → “one
+dollar,” `$12` → “twelve dollars,” `$20` → “twenty dollars”). Decimal amounts,
+other currencies, and other number or date forms are outside these rules.
+The comparison leaves the original Reading unchanged. Sentence boundaries use basic
 punctuation and paragraph breaks. Timing validation checks structure and WAV
 duration; acoustic accuracy requires independent assessment.
 
