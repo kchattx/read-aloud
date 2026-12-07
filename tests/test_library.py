@@ -1,6 +1,6 @@
 from contextlib import contextmanager
 from io import BytesIO
-from threading import Event, Thread
+from threading import Event, Thread, current_thread
 from urllib.parse import parse_qs, urlsplit
 import wave
 
@@ -177,6 +177,85 @@ def test_owner_can_reopen_original_text_after_restart(page, running_library):
         expect(reading).to_be_visible()
         expect(page.get_by_role("link", name="Source page")).to_have_count(0)
         assert reading.text_content() == text
+
+
+def test_restart_marks_stranded_narration_interrupted_without_retry(page, running_library):
+    release = Event()
+    finish_retry = Event()
+    finish_verification = Event()
+    started = Event()
+    retry_started = Event()
+    verification_started = Event()
+    workers = []
+    original = "A Reading to narrate."
+    source = "https://example.invalid/original"
+
+    def stranded(_text):
+        workers.append(current_thread())
+        started.set()
+        release.wait(20)
+        raise RuntimeError("obsolete attempt failed")
+
+    requests = []
+
+    def synthesize(text):
+        requests.append(text)
+        retry_started.set()
+        finish_retry.wait(20)
+        return synthetic_wav(text)
+
+    def transcribe(_audio):
+        verification_started.set()
+        finish_verification.wait(20)
+        return original
+
+    try:
+        with running_library(NARRATION_SYNTHESIZER=stranded) as url:
+            sign_in(page, url)
+            page.get_by_label("Reading text").fill(original)
+            page.get_by_label("Source link").fill(source)
+            page.get_by_role("button", name="Save Reading").click()
+            reading_path = urlsplit(page.url).path
+            page.get_by_role("button", name="Request narration").click()
+            assert started.wait(3)
+            expect(page.get_by_role("status")).to_have_text("Narration pending.")
+            page.context.clear_cookies()
+
+        with running_library(NARRATION_SYNTHESIZER=synthesize, NARRATION_TRANSCRIBER=transcribe,
+                             AGENT_TOKEN="test-agent-token") as url:
+            for headers in ({}, {"Authorization": "Bearer test-agent-token"}):
+                assert page.request.post(f"{url}{reading_path}/narration", headers=headers,
+                                         form={"retry": "1"}).status == 403
+            sign_in(page, url)
+            page.get_by_role("link", name=original).click()
+            expect(page.get_by_role("status")).to_have_text("Narration interrupted.")
+            expect(page.get_by_role("article")).to_have_text(original)
+            expect(page.get_by_role("link", name="Source page")).to_have_attribute("href", source)
+            expect(page.get_by_role("button", name="Try again")).to_be_visible()
+            assert requests == []
+            endpoint = f"{page.url}/narration"
+            assert page.request.post(endpoint, form={"retry": "1"}).status == 400
+            with page.expect_request(lambda request: request.url == endpoint) as submitted:
+                page.get_by_role("button", name="Try again").click()
+            assert retry_started.wait(3)
+            form = {key: values[0] for key, values in parse_qs(submitted.value.post_data).items()}
+            assert page.request.post(endpoint, form=form, max_redirects=0).status == 303
+            release.set()
+            workers[0].join(3)
+            assert not workers[0].is_alive()
+            page.get_by_role("link", name="Check narration status").click()
+            expect(page.get_by_role("status")).to_have_text("Narration pending.")
+            finish_retry.set()
+            assert verification_started.wait(3)
+            check_narration_outcome(page, "Narration available.")
+            audio = page.get_by_label("Playable audio")
+            expect(audio).to_have_js_property("duration", 10)
+            expect(page.get_by_text("Verification is incomplete.")).to_be_visible()
+            assert requests == [original]
+    finally:
+        release.set()
+        finish_retry.set()
+        finish_verification.set()
 
 
 def test_owner_can_save_a_source_link_as_a_reference(page, running_library):
