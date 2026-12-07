@@ -19,10 +19,17 @@
     <a href="{{ url_for('reading', reading_id=reading.id) }}">Check narration status</a>
   {% elif narration == 'failed' %}
     <p role="status">Narration failed. Retry is unavailable.</p>
-  {% elif narration_enabled %}
+  {% elif narration == 'interrupted' %}
+    <p role="status">Narration interrupted.</p>
+  {% endif %}
+  {% if narration_enabled and narration in (none, 'interrupted') %}
     <form method="post" action="{{ url_for('request_narration', reading_id=reading.id) }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      <button type="submit">Request narration</button>
+      {% if narration == 'interrupted' %}
+        <button type="submit" name="retry" value="1">Try again</button>
+      {% else %}
+        <button type="submit">Request narration</button>
+      {% endif %}
     </form>
   {% endif %}
   <article>{{ reading.original_text }}</article>

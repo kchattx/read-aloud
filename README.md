@@ -35,9 +35,13 @@ Configure two optional `create_app` callables:
   out-of-bounds intervals disable synchronization.
 
 No live verification providers are bundled. Without both checks, basic
-playback remains available. The pilot wording rules ignore case and ordinary
-punctuation and accept `Dr.` / “Doctor” and `$12` / “twelve dollars”; they do
-not attempt general number or date expansion. Sentence boundaries use basic
+playback remains available. The app and offline evaluator ignore case and ordinary
+punctuation when comparing wording. They expand `Dr.`, `Mr.`, `Mrs.`, and `Ms.`
+to “Doctor,” “Mister,” “Missus,” and “Miz,” including beside quotes or commas.
+Whole US dollar amounts up through billions expand in US English (`$1` → “one
+dollar,” `$12` → “twelve dollars,” `$20` → “twenty dollars”). Decimal amounts,
+other currencies, and other number or date forms are outside these rules.
+The comparison leaves the original Reading unchanged. Sentence boundaries use basic
 punctuation and paragraph breaks. Timing validation checks structure and WAV
 duration; acoustic accuracy depends on the aligner.
 
@@ -48,9 +52,10 @@ sentence tap seeks to its first timed word and preserves the play/pause state.
 These are v1 defaults pending hands-on owner feedback on a phone.
 
 Use **Request narration** on a saved Reading, then **Check narration status** if
-it is pending. Each Reading gets one attempt; retry and regeneration are not
-supported. Synthesis runs in-process, so keep the app running until it finishes.
-Stopping the process mid-attempt can leave that Reading pending.
+it is pending. Synthesis runs in-process; run one app instance per database.
+On startup, pending narration becomes **Interrupted**. The original text and
+source link remain available, and only the owner can start a fresh attempt with
+**Try again**. Provider failures and completed narration cannot be retried.
 
 ## Submit from the homelab agent
 

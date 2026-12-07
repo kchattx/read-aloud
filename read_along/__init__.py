@@ -195,7 +195,7 @@ def create_app(config=None):
             abort(404)
         return "", 204
 
-    def synthesize(reading_id, text, provider):
+    def synthesize(reading_id, attempt_id, text, provider):
         with app.app_context():
             try:
                 audio = provider(text)
@@ -205,8 +205,8 @@ def create_app(config=None):
                 app.logger.warning("Narration synthesis failed for Reading %s", reading_id)
                 audio = None
             checking = audio is not None and app.config["NARRATION_TRANSCRIBER"] is not None
-            readings.finish_narration(reading_id, audio, checking=checking)
-            if checking:
+            published = readings.finish_narration(reading_id, attempt_id, audio, checking=checking)
+            if published and checking:
                 verify_narration(reading_id, text, audio)
 
     def verify_narration(reading_id, text, audio):
@@ -240,13 +240,14 @@ def create_app(config=None):
         provider = app.config["NARRATION_SYNTHESIZER"]
         if provider is None:
             abort(503)
-        if readings.begin_narration(reading_id):
-            worker = Thread(target=synthesize, args=(reading_id, saved["original_text"], provider),
+        attempt_id = readings.begin_narration(reading_id, retry=request.form.get("retry") == "1")
+        if attempt_id is not None:
+            worker = Thread(target=synthesize, args=(reading_id, attempt_id, saved["original_text"], provider),
                             daemon=True)
             try:
                 worker.start()
             except RuntimeError:
-                readings.finish_narration(reading_id, None)
+                readings.finish_narration(reading_id, attempt_id, None)
         return redirect(url_for("reading", reading_id=reading_id), code=303)
 
     @app.get("/readings/<int:reading_id>/audio.wav")

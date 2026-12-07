@@ -1,9 +1,30 @@
 import unittest
 
 from evaluation.provider import wording
+from read_along.verification import check_wording
 
 
 class WordingTests(unittest.TestCase):
+    def test_supported_spoken_forms_agree_in_app_and_evaluator(self):
+        cases = [
+            ('She said “Dr.”, then paid $12 and $20.',
+             'She said Doctor, then paid twelve dollars and twenty dollars.', True),
+            ('Mr. Lee, Mrs. Vela, and Ms. Ray paid $1 and $1,205.',
+             'Mister Lee, Missus Vela, and Miz Ray paid one dollar and one thousand two hundred five dollars.', True),
+            ('She said “Dr.”, then paid $12 and $20.',
+             'She said Doctor, then paid twelve dollars and thirty dollars.', False),
+            ('She said “Dr.”, then paid $12 and $20.',
+             'She said Mister, then paid twelve dollars and twenty dollars.', False),
+            ('She paid $20.50.', 'She paid twenty dollars.', False),
+            ('She paid €20.', 'She paid twenty dollars.', False),
+            ('She paid €20.', 'She paid £20.', False),
+        ]
+        for reference, transcript, matches in cases:
+            with self.subTest(reference=reference, transcript=transcript):
+                self.assertEqual(check_wording(reference, transcript),
+                                 'passed' if matches else 'discrepancy')
+                self.assertEqual(wording(reference, transcript)['wer'] == 0, matches)
+
     def test_expansions_and_known_edits(self):
         reference = 'Dr. Vela paid $12. The gate stayed open.'
         clean = 'Doctor Vela paid twelve dollars. The gate stayed open.'
