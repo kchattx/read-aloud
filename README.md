@@ -52,9 +52,10 @@ sentence tap seeks to its first timed word and preserves the play/pause state.
 These are v1 defaults pending hands-on owner feedback on a phone.
 
 Use **Request narration** on a saved Reading, then **Check narration status** if
-it is pending. Each Reading gets one attempt; retry and regeneration are not
-supported. Synthesis runs in-process, so keep the app running until it finishes.
-Stopping the process mid-attempt can leave that Reading pending.
+it is pending. Synthesis runs in-process; run one app instance per database.
+On startup, pending narration becomes **Interrupted**. The original text and
+source link remain available, and only the owner can start a fresh attempt with
+**Try again**. Provider failures and completed narration cannot be retried.
 
 ## Submit from the homelab agent
 
