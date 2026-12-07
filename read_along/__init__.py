@@ -1,10 +1,12 @@
 import math
 import os
 import secrets
+from datetime import datetime, timezone
 from functools import partial, wraps
 from io import BytesIO
 from pathlib import Path
 from threading import Thread
+from time import time
 from urllib.parse import urlsplit
 
 from flask import Flask, abort, jsonify, redirect, render_template, request, send_file, session, url_for
@@ -61,6 +63,7 @@ def create_app(config=None):
         NARRATION_SYNTHESIZER=None,
         NARRATION_TRANSCRIBER=None,
         NARRATION_ALIGNER=None,
+        TRASH_CLOCK=time,
     )
     app.config.from_prefixed_env(prefix="READ_ALONG")
     if config is not None:
@@ -176,6 +179,30 @@ def create_app(config=None):
             narration_enabled=app.config["NARRATION_SYNTHESIZER"] is not None,
         )
 
+    @app.get("/trash")
+    @owner_required
+    def trash():
+        return render_template(
+            "trash.html", readings=readings.list_trash(int(app.config["TRASH_CLOCK"]())),
+            recovery_date=lambda timestamp: datetime.fromtimestamp(timestamp, timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        )
+
+    @app.post("/readings/<int:reading_id>/trash")
+    @owner_required
+    def trash_reading(reading_id):
+        require_csrf()
+        if not readings.move_to_trash(reading_id, int(app.config["TRASH_CLOCK"]())):
+            abort(404)
+        return redirect(url_for("library"), code=303)
+
+    @app.post("/readings/<int:reading_id>/restore")
+    @owner_required
+    def restore_reading(reading_id):
+        require_csrf()
+        if not readings.restore_reading(reading_id, int(app.config["TRASH_CLOCK"]())):
+            abort(404)
+        return redirect(url_for("reading", reading_id=reading_id), code=303)
+
     @app.post("/readings/<int:reading_id>/progress")
     @owner_required
     def update_progress(reading_id):
@@ -198,7 +225,14 @@ def create_app(config=None):
         with app.app_context():
             streamed = None
             try:
-                result = provider(text)
+                if not readings.narration_is_pending(reading_id, attempt.id):
+                    return
+                if isinstance(provider, speechify.Speechify):
+                    result = provider(text, cancelled=lambda: not readings.narration_is_pending(reading_id, attempt.id))
+                    if result is None:
+                        return
+                else:
+                    result = provider(text)
                 if isinstance(result, speechify.Synthesis):
                     streamed = result
                     audio = result.audio
@@ -212,9 +246,9 @@ def create_app(config=None):
             checking = audio is not None and app.config["NARRATION_TRANSCRIBER"] is not None
             published = readings.finish_narration(reading_id, attempt.id, audio, checking=checking)
             if published and checking:
-                verify_narration(reading_id, text, audio, streamed)
+                verify_narration(reading_id, attempt.id, text, audio, streamed)
 
-    def verify_narration(reading_id, text, audio, streamed=None):
+    def verify_narration(reading_id, attempt_id, text, audio, streamed=None):
         transcribe = app.config["NARRATION_TRANSCRIBER"]
         align = app.config["NARRATION_ALIGNER"]
         track = None
@@ -236,7 +270,7 @@ def create_app(config=None):
                 except Exception:
                     status = "unusable"
                     app.logger.warning("Alignment unavailable or unusable for Reading %s", reading_id)
-        readings.finish_verification(reading_id, audio, status, track)
+        readings.finish_verification(reading_id, attempt_id, status, track)
 
     @app.post("/readings/<int:reading_id>/narration")
     @owner_required

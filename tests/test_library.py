@@ -2,7 +2,7 @@ from contextlib import contextmanager
 from io import BytesIO
 from subprocess import PIPE, Popen
 import sys
-from threading import Event, Thread
+from threading import Event, Thread, current_thread
 from urllib.parse import parse_qs, urlsplit
 import wave
 
@@ -65,6 +65,98 @@ def check_narration_outcome(page, message):
             break
         check.click()
     expect(page.get_by_role("status")).to_have_text(message)
+
+
+def test_owner_can_restore_playable_reading_from_trash(page, running_library):
+    now = 1_800_000_000
+    config = {"TRASH_CLOCK": lambda: now}
+    with running_library(
+        NARRATION_SYNTHESIZER=synthetic_wav,
+        NARRATION_TRANSCRIBER=lambda _: "A Reading to narrate.",
+        NARRATION_ALIGNER=lambda *_: [(0, 1), (1, 2), (2, 3), (3, 4)],
+        **config,
+    ) as url:
+        sign_in(page, url)
+        page.get_by_label("Reading text").fill("A Reading to narrate.")
+        page.get_by_role("button", name="Save Reading").click()
+        path = urlsplit(page.url).path
+        page.get_by_role("button", name="Request narration").click()
+        check_narration_outcome(page, "Narration available.")
+        audio = page.get_by_label("Playable audio")
+        expect(audio).to_have_js_property("duration", 10)
+        with page.expect_response(lambda response: response.request.method == "POST") as saved:
+            audio.evaluate("audio => audio.currentTime = 6")
+        assert saved.value.ok
+        progress_form = {k: v[0] for k, v in parse_qs(saved.value.request.post_data).items()}
+        expect(page.get_by_role("button", name="A Reading to narrate.", exact=True)).to_be_visible()
+        timings = page.request.get(f"{url}{path}/timings").json()
+        assert timings["status"] == "verified"
+        page.get_by_role("button", name="Move to Trash").click()
+        expect(page.get_by_role("link", name="A Reading to narrate.")).to_have_count(0)
+        page.get_by_role("link", name="Trash", exact=True).click()
+        expect(page.get_by_text("A Reading to narrate.")).to_be_visible()
+        for suffix in ("", "/audio.wav", "/timings"):
+            assert page.request.get(f"{url}{path}{suffix}").status == 404
+        assert page.request.post(f"{url}{path}/progress", form={**progress_form, "sequence": "2", "position": "3"}).status == 404
+        for action in ("trash", "restore"):
+            assert page.request.post(f"{url}{path}/{action}").status == 400
+        assert page.request.post(f"{url}{path}/narration", form=progress_form).status == 404
+
+    page.context.clear_cookies()
+    with running_library(**config) as url:
+        for action in ("trash", "restore"):
+            assert page.request.post(f"{url}{path}/{action}").status == 403
+        assert page.request.get(f"{url}/trash", max_redirects=0).status == 302
+        sign_in(page, url)
+        page.get_by_role("link", name="Trash", exact=True).click()
+        page.get_by_role("button", name="Restore").click()
+        assert page.url == f"{url}{path}"
+        expect(page.get_by_text("A Reading to narrate.")).to_be_visible()
+        expect(page.get_by_label("Playable audio")).to_have_js_property("currentTime", 6)
+        assert page.request.get(f"{url}{path}/audio.wav").body() == synthetic_wav("A Reading to narrate.")
+        assert page.request.get(f"{url}{path}/timings").json() == timings
+        now += 29 * 86400
+        page.get_by_role("button", name="Move to Trash").click()
+        now += 86400  # The original window has expired; the second is still open.
+        page.get_by_role("link", name="Trash", exact=True).click()
+        page.get_by_role("button", name="Restore").click()
+        assert page.url == f"{url}{path}"
+
+
+def test_late_narration_cannot_publish_after_restore(page, running_library):
+    started = Event()
+    release = Event()
+    attempts = []
+
+    def delayed_synthesis(text):
+        attempts.append(current_thread())
+        if len(attempts) == 1:
+            started.set()
+            assert release.wait(15)
+        return synthetic_wav(text)
+
+    with running_library(NARRATION_SYNTHESIZER=delayed_synthesis) as url:
+        sign_in(page, url)
+        page.get_by_label("Reading text").fill("A Reading to narrate.")
+        page.get_by_role("button", name="Save Reading").click()
+        page.get_by_role("button", name="Request narration").click()
+        assert started.wait(5)
+        try:
+            expect(page.get_by_role("status")).to_have_text("Narration pending.")
+            page.get_by_role("button", name="Move to Trash").click(timeout=5000)
+            page.get_by_role("link", name="Trash", exact=True).click()
+            page.get_by_role("button", name="Restore").click()
+            expect(page.get_by_role("status")).to_have_text("Narration interrupted.")
+        finally:
+            release.set()
+            attempts[0].join(5)
+        assert not attempts[0].is_alive()
+        page.reload()
+        expect(page.get_by_role("status")).to_have_text("Narration interrupted.")
+        assert page.request.get(f"{page.url}/audio.wav").status == 404
+        page.get_by_role("button", name="Try again").click()
+        check_narration_outcome(page, "Narration available.")
+        assert len(attempts) == 2
 
 
 def test_owner_can_play_and_seek_playable_audio(page, running_library):
