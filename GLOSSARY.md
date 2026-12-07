@@ -1,0 +1,14 @@
+# Read Along
+
+A private library for reading saved text and listening to its narration.
+
+## Language
+
+**Reading**:
+A saved library item containing the original text and, optionally, a source link.
+
+**Playable audio**:
+Generated narration of a **Reading** that the owner can listen to, whether or not its wording and timings have been checked.
+
+**Verified read-along**:
+A **Reading** whose **Playable audio** has passed wording and timing checks for word highlighting and sentence tap-to-seek.
