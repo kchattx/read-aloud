@@ -7,6 +7,9 @@
   {% if narration == 'available' %}
     <p role="status">Narration available.</p>
     <audio controls preload="metadata" aria-label="Playable audio" src="{{ url_for('reading_audio', reading_id=reading.id) }}"></audio>
+    <p id="verification" aria-live="polite" data-url="{{ url_for('reading_timings', reading_id=reading.id) }}">Verification is incomplete.</p>
+    <button id="follow-sentence" type="button" hidden>Follow current sentence</button>
+    <script defer src="{{ url_for('static', filename='verified-read-along.js') }}"></script>
   {% elif narration == 'pending' %}
     <p role="status">Narration pending.</p>
     <a href="{{ url_for('reading', reading_id=reading.id) }}">Check narration status</a>

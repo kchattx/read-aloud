@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from contextlib import closing
 
@@ -18,6 +19,13 @@ def init_database(path):
                 reading_id INTEGER PRIMARY KEY REFERENCES readings(id),
                 status TEXT NOT NULL CHECK (status IN ('pending', 'available', 'failed')),
                 audio BLOB
+            )
+        """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS verifications (
+                reading_id INTEGER PRIMARY KEY REFERENCES narrations(reading_id),
+                status TEXT NOT NULL,
+                track TEXT
             )
         """)
 
@@ -76,13 +84,16 @@ def begin_narration(reading_id):
     return result.rowcount == 1
 
 
-def finish_narration(reading_id, audio):
+def finish_narration(reading_id, audio, *, checking=False):
     db = database()
     with db:
+        db.execute("DELETE FROM verifications WHERE reading_id = ?", (reading_id,))
         db.execute(
             "UPDATE narrations SET status = ?, audio = ? WHERE reading_id = ?",
             ("available" if audio is not None else "failed", audio, reading_id),
         )
+        if checking:
+            db.execute("INSERT INTO verifications VALUES (?, 'checking', NULL)", (reading_id,))
 
 
 def playable_audio(reading_id):
@@ -91,3 +102,27 @@ def playable_audio(reading_id):
         (reading_id,),
     ).fetchone()
     return row["audio"] if row else None
+
+
+def finish_verification(reading_id, audio, status, track=None):
+    db = database()
+    with db:
+        db.execute("""
+            INSERT INTO verifications (reading_id, status, track)
+            SELECT reading_id, ?, ? FROM narrations
+            WHERE reading_id = ? AND status = 'available' AND audio = ?
+            ON CONFLICT(reading_id) DO UPDATE SET status = excluded.status, track = excluded.track
+        """, (status, json.dumps(track) if track is not None else None, reading_id, audio))
+
+
+def verification_result(reading_id):
+    row = database().execute("""
+        SELECT v.status, v.track FROM narrations n
+        LEFT JOIN verifications v USING (reading_id)
+        WHERE n.reading_id = ? AND n.status = 'available'
+    """, (reading_id,)).fetchone()
+    if row is None:
+        return None
+    return {"status": "incomplete" if row["status"] in (None, "checking") else row["status"],
+            "checking": row["status"] == "checking",
+            "track": json.loads(row["track"]) if row["track"] is not None else None}
