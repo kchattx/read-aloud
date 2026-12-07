@@ -14,4 +14,4 @@ Generated narration of a **Reading** that the owner can listen to, whether or no
 A **Reading** whose **Playable audio** has passed wording and timing checks for word highlighting and sentence tap-to-seek.
 
 **Resume position**:
-The saved point in a **Reading**’s **Playable audio** where the owner can pick up listening. It follows the player where the owner most recently chose to play or seek, across tabs and devices.
+The saved point in a **Reading**’s **Playable audio** where the owner can pick up listening. It follows the player whose play or seek action the server most recently accepted, across tabs and devices.

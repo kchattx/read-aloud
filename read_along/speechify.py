@@ -83,7 +83,7 @@ def collect(lines):
     raise ValueError('Speechify stream ended before speech.done')
 
 
-def requests(text, budget):
+def iter_request_chunks(text, budget):
     """Pack unchanged slices, preferring paragraphs then sentence ends."""
     paragraph_ends = {m.start() for m in re.finditer(r'\n\s*\n', text)}
     start = end = size = 0
@@ -166,7 +166,7 @@ class Speechify:
     def __call__(self, text):
         assembled = bytearray()
         intervals = []
-        for start, chunk in requests(text, self.byte_limit):
+        for start, chunk in iter_request_chunks(text, self.byte_limit):
             sample_offset = len(assembled) // 2
             pcm, marks, reported_ms = collect(self.stream(chunk))
             frames = len(pcm) // 2
