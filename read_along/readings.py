@@ -1,9 +1,71 @@
+import fcntl
 import json
 import sqlite3
 from contextlib import closing
+from dataclasses import dataclass
+from pathlib import Path
 from uuid import uuid4
 
 from flask import current_app, g
+
+
+NARRATION_COLUMNS = """(
+    reading_id INTEGER PRIMARY KEY REFERENCES readings(id),
+    status TEXT NOT NULL CHECK (status IN ('pending', 'available', 'failed', 'interrupted')),
+    audio BLOB,
+    attempt_id TEXT
+)"""
+
+
+def attempt_lock_path(database_path, attempt_id):
+    path = Path(database_path).resolve()
+    return path.with_name(f"{path.name}.narration-{attempt_id}.lock")
+
+
+class NarrationAttempt:
+    def __init__(self, database_path):
+        self.id = uuid4().hex
+        self.path = attempt_lock_path(database_path, self.id)
+        self.lock = self.path.open("xb")
+        try:
+            fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        try:
+            self.path.unlink(missing_ok=True)
+        finally:
+            self.lock.close()
+
+
+def recover_pending_narrations(db, database_path):
+    for reading_id, attempt_id in db.execute("SELECT reading_id, attempt_id FROM narrations WHERE status = 'pending'"):
+        if attempt_id is not None:
+            path = attempt_lock_path(database_path, attempt_id)
+            try:
+                with path.open("rb") as lock:
+                    # flock locks the open file description, so a separate open in this process also conflicts.
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    path.unlink(missing_ok=True)
+            except FileNotFoundError:
+                pass  # Legacy row or an attempt that exited without publishing a result.
+            except BlockingIOError:
+                continue
+        db.execute("UPDATE narrations SET status = 'interrupted' WHERE reading_id = ?", (reading_id,))
+
+
+@dataclass(frozen=True)
+class ProgressUpdate:
+    position: float
+    player: str
+    action: int
+    sequence: int
+
+    @property
+    def is_claim(self):
+        return self.action == self.sequence
 
 
 def init_database(path):
@@ -16,31 +78,17 @@ def init_database(path):
                 source_url TEXT
             )
         """)
-        db.execute("""
-            CREATE TABLE IF NOT EXISTS narrations (
-                reading_id INTEGER PRIMARY KEY REFERENCES readings(id),
-                status TEXT NOT NULL CHECK (status IN ('pending', 'available', 'failed', 'interrupted')),
-                audio BLOB,
-                attempt_id TEXT
-            )
-        """)
+        db.execute(f"CREATE TABLE IF NOT EXISTS narrations {NARRATION_COLUMNS}")
         if "attempt_id" not in {column[1] for column in db.execute("PRAGMA table_info(narrations)")}:
             # Keep dependent progress and verification tables pointing to narrations.
-            db.execute("""
-                CREATE TABLE upgraded_narrations (
-                    reading_id INTEGER PRIMARY KEY REFERENCES readings(id),
-                    status TEXT NOT NULL CHECK (status IN ('pending', 'available', 'failed', 'interrupted')),
-                    audio BLOB,
-                    attempt_id TEXT
-                )
-            """)
+            db.execute(f"CREATE TABLE upgraded_narrations {NARRATION_COLUMNS}")
             db.execute("""
                 INSERT INTO upgraded_narrations (reading_id, status, audio)
                 SELECT reading_id, status, audio FROM narrations
             """)
             db.execute("DROP TABLE narrations")
             db.execute("ALTER TABLE upgraded_narrations RENAME TO narrations")
-        db.execute("UPDATE narrations SET status = 'interrupted' WHERE status = 'pending'")
+        recover_pending_narrations(db, path)
         db.execute("""
             CREATE TABLE IF NOT EXISTS playback_progress (
                 reading_id INTEGER PRIMARY KEY REFERENCES narrations(reading_id),
@@ -54,12 +102,20 @@ def init_database(path):
                 track TEXT
             )
         """)
+        db.execute("DROP TABLE IF EXISTS playback_control")  # Retire device-clock ownership; keep saved positions.
         db.execute("""
-            CREATE TABLE IF NOT EXISTS playback_control (
+            CREATE TABLE IF NOT EXISTS playback_owner (
                 reading_id INTEGER PRIMARY KEY REFERENCES narrations(reading_id),
+                player TEXT NOT NULL
+            )
+        """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS playback_observations (
+                reading_id INTEGER NOT NULL REFERENCES narrations(reading_id),
                 player TEXT NOT NULL,
-                claimed_at REAL NOT NULL,
-                sequence INTEGER NOT NULL
+                action INTEGER NOT NULL,
+                sequence INTEGER NOT NULL,
+                PRIMARY KEY (reading_id, player)
             )
         """)
 
@@ -108,9 +164,8 @@ def narration_status(reading_id):
     return row["status"] if row else None
 
 
-def begin_narration(reading_id, *, retry=False):
+def begin_narration(reading_id, attempt_id, *, retry=False):
     db = database()
-    attempt_id = uuid4().hex
     with db:
         if retry:
             result = db.execute("""
@@ -122,7 +177,7 @@ def begin_narration(reading_id, *, retry=False):
                 INSERT INTO narrations (reading_id, status, attempt_id)
                 VALUES (?, 'pending', ?) ON CONFLICT DO NOTHING
             """, (reading_id, attempt_id))
-    return attempt_id if result.rowcount == 1 else None
+    return result.rowcount == 1
 
 
 def finish_narration(reading_id, attempt_id, audio, *, checking=False):
@@ -155,28 +210,35 @@ def playback_position(reading_id):
     return row["position"] if row else 0
 
 
-def save_playback_position(reading_id, position, player, claimed_at, sequence, claim):
+def save_playback_position(reading_id, update):
     db = database()
     with db:
-        if claim:
+        if update.is_claim:
+            # SQLite serializes competing writes; across players the last accepted claim wins.
             result = db.execute("""
-                INSERT INTO playback_control (reading_id, player, claimed_at, sequence)
+                INSERT INTO playback_observations (reading_id, player, action, sequence)
                 SELECT reading_id, ?, ?, ? FROM narrations
                 WHERE reading_id = ? AND status = 'available'
-                ON CONFLICT (reading_id) DO UPDATE SET
-                    player = excluded.player, claimed_at = excluded.claimed_at, sequence = excluded.sequence
-                WHERE (excluded.claimed_at, excluded.player) > (playback_control.claimed_at, playback_control.player)
-            """, (player, claimed_at, sequence, reading_id))
+                ON CONFLICT (reading_id, player) DO UPDATE SET
+                    action = excluded.action, sequence = excluded.sequence
+                WHERE playback_observations.sequence < excluded.sequence
+            """, (update.player, update.action, update.sequence, reading_id))
+            if result.rowcount:
+                db.execute("""
+                    INSERT INTO playback_owner (reading_id, player) VALUES (?, ?)
+                    ON CONFLICT (reading_id) DO UPDATE SET player = excluded.player
+                """, (reading_id, update.player))
         else:
             result = db.execute("""
-                UPDATE playback_control SET sequence = ?
-                WHERE reading_id = ? AND player = ? AND claimed_at = ? AND sequence < ?
-            """, (sequence, reading_id, player, claimed_at, sequence))
+                UPDATE playback_observations SET sequence = ?
+                WHERE reading_id = ? AND player = ? AND action = ? AND sequence < ?
+                    AND player = (SELECT player FROM playback_owner WHERE reading_id = ?)
+            """, (update.sequence, reading_id, update.player, update.action, update.sequence, reading_id))
         if result.rowcount:
             db.execute("""
                 INSERT INTO playback_progress (reading_id, position) VALUES (?, ?)
                 ON CONFLICT (reading_id) DO UPDATE SET position = excluded.position
-            """, (reading_id, position))
+            """, (reading_id, update.position))
         return db.execute("""
             SELECT 1 FROM narrations WHERE reading_id = ? AND status = 'available'
         """, (reading_id,)).fetchone() is not None

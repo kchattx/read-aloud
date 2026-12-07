@@ -18,8 +18,10 @@ Open <http://127.0.0.1:5000> and sign in with the password you entered. The app 
 ## Narration
 
 Configure `create_app({"NARRATION_SYNTHESIZER": synthesize})` with a callable that
-takes a Reading's original text and returns browser-playable WAV bytes or raises
-on failure. With `SPEECHIFY_API_KEY` set in the environment, the default app uses
+takes a Reading's original text and returns nonempty bytes containing the entire
+browser-playable WAV (use PCM for timing verification), or raises on failure.
+Return the WAV container, including its headers, rather than raw PCM, a file path,
+or encoded text. With `SPEECHIFY_API_KEY` set in the environment, the default app uses
 Speechify Simba 3.5 and streams word timings with the audio. See the
 [streaming evaluation](docs/research/speechify-streaming.md) for data handling
 and validation instructions. Previously saved audio remains playable without a key.
@@ -42,8 +44,9 @@ playback remains available. The app and offline evaluator ignore case and ordina
 punctuation when comparing wording. They expand `Dr.`, `Mr.`, `Mrs.`, and `Ms.`
 to “Doctor,” “Mister,” “Missus,” and “Miz,” including beside quotes or commas.
 Whole US dollar amounts up through billions expand in US English (`$1` → “one
-dollar,” `$12` → “twelve dollars,” `$20` → “twenty dollars”). Decimal amounts,
-other currencies, and other number or date forms are outside these rules.
+dollar,” `$12` → “twelve dollars,” `$20` → “twenty dollars”). Signed currency
+amounts retain their signs and are not expanded. Decimal amounts, other
+currencies, and other number or date forms are outside the expansion rules.
 The comparison leaves the original Reading unchanged. Sentence boundaries use basic
 punctuation and paragraph breaks. Timing validation checks structure and WAV
 duration; acoustic accuracy requires independent assessment.
@@ -51,14 +54,25 @@ duration; acoustic accuracy requires independent assessment.
 For #7, follow the current sentence during playback by default. Touch scrolling,
 the mouse wheel and keyboard scrolling suspend following while word highlighting
 continues. “Follow current sentence” jumps back and re-enables following. A
-sentence tap seeks to its first timed word and preserves the play/pause state.
+sentence tap seeks to its first timed word, re-enables following, and starts
+playback if paused.
 These are v1 defaults pending hands-on owner feedback on a phone.
 
 Use **Request narration** on a saved Reading, then **Check narration status** if
-it is pending. Synthesis runs in-process; run one app instance per database.
-On startup, pending narration becomes **Interrupted**. The original text and
+it is pending. Synthesis runs in-process. Instances sharing a database must use
+the same database path and a filesystem that supports `flock`; keep the attempt
+lock files alongside the database while the app runs. On startup, pending
+narration becomes **Interrupted** only if no live worker holds its attempt lock. The original text and
 source link remain available, and only the owner can start a fresh attempt with
 **Try again**. Provider failures and completed narration cannot be retried.
+
+### Resume position
+
+Playing or seeking transfers control of the Resume position to that player.
+Within a player, observation order prevents delayed writes from undoing newer
+actions. Across players, the server applies claims in database acceptance order,
+so device clock skew cannot block takeover. If claims from different devices
+cross in flight, the last accepted claim wins even if its action happened first.
 
 ## Submit from the homelab agent
 

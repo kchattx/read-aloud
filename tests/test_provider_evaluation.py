@@ -1,10 +1,20 @@
 import unittest
 
 from evaluation.provider import wording
-from read_along.verification import check_wording
+from read_along.verification import build_track, check_wording
+from test_library import synthetic_wav
 
 
 class WordingTests(unittest.TestCase):
+    def test_title_before_opening_quote_stays_in_the_sentence(self):
+        audio = synthetic_wav('A Reading to narrate.')
+        for text in ('Mr. “Lee” arrived.', 'Mr. "Lee" arrived.'):
+            with self.subTest(text=text):
+                track = build_track(audio, text, [(0, 1), (1, 2), (2, 3)])
+                sentences = [''.join(p if isinstance(p, str) else p['text'] for p in sentence)
+                             for sentence in track]
+                self.assertEqual(sentences, [text])
+
     def test_supported_spoken_forms_agree_in_app_and_evaluator(self):
         cases = [
             ('She said “Dr.”, then paid $12 and $20.',
@@ -18,6 +28,9 @@ class WordingTests(unittest.TestCase):
             ('She paid $20.50.', 'She paid twenty dollars.', False),
             ('She paid €20.', 'She paid twenty dollars.', False),
             ('She paid €20.', 'She paid £20.', False),
+            ('She paid −$20.', 'She paid +$20.', False),
+            ('She paid €-20.', 'She paid €20.', False),
+            ('She paid -£20.50.', 'She paid +£20.50.', False),
         ]
         for reference, transcript, matches in cases:
             with self.subTest(reference=reference, transcript=transcript):

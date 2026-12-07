@@ -3,7 +3,7 @@ let lastPosition = Number(audio.dataset.position);
 let restored = false;
 let restoringTo;
 const player = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, "0")).join("");
-let claimedAt = 0;
+let action = 0;
 let sequence = 0;
 let claimPending = false;
 
@@ -23,22 +23,26 @@ if (audio.readyState >= HTMLMediaElement.HAVE_METADATA) {
 
 function sendPosition(claim) {
     const position = audio.currentTime;
-    if (!restored || (!claim && (!claimedAt || claimPending || audio.seeking || position === lastPosition))) return;
+    if (!restored || (!claim && (!action || claimPending || audio.seeking || position === lastPosition))) return;
     lastPosition = position;
     const observation = ++sequence;
-    const generation = claimedAt;
+    if (claim) {
+        action = observation;
+        claimPending = true;
+    }
+    const generation = action;
 
     // Keep the write alive when the owner navigates away or closes the page.
     fetch(audio.dataset.progressUrl, {
         method: "POST",
         body: new URLSearchParams({
             csrf_token: audio.dataset.csrfToken, position, player,
-            claimed_at: generation, sequence: observation, claim: claim ? "1" : "0",
+            action: generation, sequence: observation,
         }),
         keepalive: true,
     }).then(response => {
         if (!response.ok) throw new Error("Progress was not saved");
-        if (claim && generation === claimedAt) {
+        if (claim && generation === action) {
             claimPending = false;
             if (audio.paused || document.hidden) savePosition();
         }
@@ -47,7 +51,7 @@ function sendPosition(claim) {
         lastPosition = NaN;
         if (claim) {
             claimPending = false;
-            claimedAt = 0;
+            action = 0;
         }
     });
 }
@@ -57,10 +61,6 @@ function savePosition() {
 }
 
 function claimPosition() {
-    if (!restored) return;
-    // Order deliberate actions by observation time even if their requests cross in flight.
-    claimedAt = Math.max(performance.timeOrigin + performance.now(), claimedAt + 0.001);
-    claimPending = true;
     sendPosition(true);
 }
 

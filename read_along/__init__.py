@@ -181,23 +181,20 @@ def create_app(config=None):
     def update_progress(reading_id):
         require_csrf()
         player = request.form.get("player", "")
-        claim = request.form.get("claim")
         try:
             position = float(request.form.get("position", ""))
-            claimed_at = float(request.form.get("claimed_at", ""))
+            action = int(request.form.get("action", ""))
             sequence = int(request.form.get("sequence", ""))
         except ValueError:
             abort(400)
         if (not math.isfinite(position) or position < 0
-                or not math.isfinite(claimed_at) or claimed_at <= 0
-                or not 0 < sequence < 2**63 or not 0 < len(player) <= 64
-                or claim not in {"0", "1"}):
+                or not 0 < action <= sequence < 2**63 or not 0 < len(player) <= 64):
             abort(400)
-        if not readings.save_playback_position(reading_id, position, player, claimed_at, sequence, claim == "1"):
+        if not readings.save_playback_position(reading_id, readings.ProgressUpdate(position, player, action, sequence)):
             abort(404)
         return "", 204
 
-    def synthesize(reading_id, attempt_id, text, provider):
+    def synthesize(reading_id, text, provider, attempt):
         with app.app_context():
             streamed = None
             try:
@@ -213,7 +210,7 @@ def create_app(config=None):
                 app.logger.warning("Narration synthesis failed for Reading %s", reading_id)
                 audio = None
             checking = audio is not None and app.config["NARRATION_TRANSCRIBER"] is not None
-            published = readings.finish_narration(reading_id, attempt_id, audio, checking=checking)
+            published = readings.finish_narration(reading_id, attempt.id, audio, checking=checking)
             if published and checking:
                 verify_narration(reading_id, text, audio, streamed)
 
@@ -251,14 +248,25 @@ def create_app(config=None):
         provider = app.config["NARRATION_SYNTHESIZER"]
         if provider is None:
             abort(503)
-        attempt_id = readings.begin_narration(reading_id, retry=request.form.get("retry") == "1")
-        if attempt_id is not None:
-            worker = Thread(target=synthesize, args=(reading_id, attempt_id, saved["original_text"], provider),
-                            daemon=True)
+        attempt = readings.NarrationAttempt(app.config["DATABASE"])
+
+        def run_attempt():
             try:
-                worker.start()
-            except RuntimeError:
-                readings.finish_narration(reading_id, attempt_id, None)
+                synthesize(reading_id, saved["original_text"], provider, attempt)
+            finally:
+                attempt.close()
+
+        started = False
+        try:
+            if readings.begin_narration(reading_id, attempt.id, retry=request.form.get("retry") == "1"):
+                try:
+                    Thread(target=run_attempt, daemon=True).start()
+                    started = True
+                except RuntimeError:
+                    readings.finish_narration(reading_id, attempt.id, None)
+        finally:
+            if not started:
+                attempt.close()
         return redirect(url_for("reading", reading_id=reading_id), code=303)
 
     @app.get("/readings/<int:reading_id>/audio.wav")

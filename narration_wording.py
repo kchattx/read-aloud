@@ -5,6 +5,7 @@ import unicodedata
 
 
 WORD = re.compile(r"[$€£]?\d+(?:[.,]\d+)*(?!\w)|\w+(?:['’]\w+)*")
+COMPARISON_WORD = re.compile(r"(?:[+−-][$€£]|[$€£][+−-])\d+(?:[.,]\d+)*(?!\w)|" + WORD.pattern)
 TITLES = {"dr": "doctor", "mr": "mister", "mrs": "missus", "ms": "miz"}
 TITLE = re.compile(r"\b(" + "|".join(TITLES) + r")\.(?!\w)")
 # Accept plain digits or conventional comma grouping, up through billions.
@@ -40,4 +41,4 @@ def _dollars(match):
 def spoken_words(text):
     text = unicodedata.normalize("NFC", text).casefold().replace("’", "'")
     text = TITLE.sub(lambda match: TITLES[match[1]], text)
-    return WORD.findall(WHOLE_DOLLARS.sub(_dollars, text))
+    return COMPARISON_WORD.findall(WHOLE_DOLLARS.sub(_dollars, text.replace('−', '-')))

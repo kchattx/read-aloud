@@ -1,6 +1,8 @@
 from contextlib import contextmanager
 from io import BytesIO
-from threading import Event, Thread, current_thread
+from subprocess import PIPE, Popen
+import sys
+from threading import Event, Thread
 from urllib.parse import parse_qs, urlsplit
 import wave
 
@@ -80,7 +82,7 @@ def test_owner_can_play_and_seek_playable_audio(page, running_library):
         audio.evaluate("audio => audio.pause()")
         assert audio.evaluate("audio => audio.paused")
         audio.evaluate("audio => audio.currentTime = 6")
-        page.wait_for_function("!document.querySelector('audio').seeking")
+        expect(audio).to_have_js_property("seeking", False)
         assert audio.evaluate("audio => audio.currentTime") == 6
         media_url = audio.evaluate("audio => audio.src")
         response = page.request.get(media_url, headers={"Range": "bytes=0-15"})
@@ -100,7 +102,7 @@ def test_owner_can_play_and_seek_playable_audio(page, running_library):
         assert page.request.post(narration_url).status == 403
 
 
-def test_owner_can_resume_playable_audio_after_restart(page, running_library):
+def test_resume_position_survives_restart(page, running_library):
     with running_library(NARRATION_SYNTHESIZER=synthetic_wav) as url:
         sign_in(page, url)
         page.get_by_label("Reading text").fill("A Reading to narrate.")
@@ -137,7 +139,7 @@ def test_owner_can_resume_playable_audio_after_restart(page, running_library):
         assert 6 <= audio.evaluate("audio => audio.currentTime") < 10
 
 
-def test_delayed_save_cannot_undo_backward_seek(page, running_library):
+def test_delayed_same_player_claim_cannot_undo_backward_seek(page, running_library):
     with running_library(NARRATION_SYNTHESIZER=synthetic_wav) as url:
         sign_in(page, url)
         page.get_by_label("Reading text").fill("A Reading to narrate.")
@@ -151,7 +153,7 @@ def test_delayed_save_cannot_undo_backward_seek(page, running_library):
         page.route(progress_url, lambda route: delayed.append(route))
         with page.expect_request(progress_url):
             audio.evaluate("audio => audio.currentTime = 8")
-        page.wait_for_function("!document.querySelector('audio').seeking")
+        expect(audio).to_have_js_property("seeking", False)
         with page.expect_response(progress_url):
             page.route(progress_url, lambda route: route.continue_())
             audio.evaluate("audio => audio.currentTime = 2")
@@ -159,6 +161,30 @@ def test_delayed_save_cannot_undo_backward_seek(page, running_library):
             delayed[0].continue_()
         page.reload()
         expect(audio).to_have_js_property("currentTime", 2)
+
+
+def test_resume_position_orders_devices_by_server_arrival_despite_clock_skew(page, new_context, running_library):
+    with running_library(NARRATION_SYNTHESIZER=synthetic_wav) as url:
+        sign_in(page, url)
+        page.get_by_label("Reading text").fill("A Reading to narrate.")
+        page.get_by_role("button", name="Save Reading").click()
+        page.get_by_role("button", name="Request narration").click()
+        check_narration_outcome(page, "Narration available.")
+        reading_url = page.url
+        other_context = new_context()
+        other_context.add_init_script("Object.defineProperty(performance, 'timeOrigin', { value: 1 })")
+        other = other_context.new_page()
+        sign_in(other, url)
+
+        for device, position in ((page, 8), (other, 2)):
+            device.goto(reading_url)
+            audio = device.get_by_label("Playable audio")
+            expect(audio).to_have_js_property("duration", 10)
+            with device.expect_response(f"{reading_url}/progress"):
+                audio.evaluate("(audio, position) => audio.currentTime = position", position)
+
+        page.reload()
+        expect(page.get_by_label("Playable audio")).to_have_js_property("currentTime", 2)
 
 
 def test_pending_narration_can_fail_without_losing_original_reading(page, running_library):
@@ -203,22 +229,13 @@ def test_owner_can_reopen_original_text_after_restart(page, running_library):
         assert reading.text_content() == text
 
 
-def test_restart_marks_stranded_narration_interrupted_without_retry(page, running_library):
-    release = Event()
+def test_restart_marks_stranded_narration_interrupted_without_retry(page, running_library, tmp_path):
     finish_retry = Event()
     finish_verification = Event()
-    started = Event()
     retry_started = Event()
     verification_started = Event()
-    workers = []
     original = "A Reading to narrate."
     source = "https://example.invalid/original"
-
-    def stranded(_text):
-        workers.append(current_thread())
-        started.set()
-        release.wait(20)
-        raise RuntimeError("obsolete attempt failed")
 
     requests = []
 
@@ -233,18 +250,42 @@ def test_restart_marks_stranded_narration_interrupted_without_retry(page, runnin
         finish_verification.wait(20)
         return original
 
-    try:
-        with running_library(NARRATION_SYNTHESIZER=stranded) as url:
+    # A real process exit strands the pending row without running worker cleanup.
+    with Popen([sys.executable, '-u', '-c', '''
+from threading import Event
+import sys
+from werkzeug.security import generate_password_hash
+from werkzeug.serving import make_server
+from read_along import create_app
+
+def synthesize(text):
+    Event().wait()
+
+app = create_app({"DATABASE": sys.argv[1], "SECRET_KEY": "test-only-signing-key",
+                  "OWNER_PASSWORD_HASH": generate_password_hash("owner-test-password"),
+                  "SESSION_COOKIE_SECURE": False, "NARRATION_SYNTHESIZER": synthesize})
+server = make_server("127.0.0.1", 0, app)
+print(server.server_port)
+server.serve_forever()
+''', str(tmp_path / 'library.sqlite3')], stdout=PIPE, text=True) as worker:
+        try:
+            url = f"http://127.0.0.1:{int(worker.stdout.readline())}"
             sign_in(page, url)
             page.get_by_label("Reading text").fill(original)
             page.get_by_label("Source link").fill(source)
             page.get_by_role("button", name="Save Reading").click()
             reading_path = urlsplit(page.url).path
             page.get_by_role("button", name="Request narration").click()
-            assert started.wait(3)
             expect(page.get_by_role("status")).to_have_text("Narration pending.")
+            with running_library() as concurrent_url:
+                page.goto(f"{concurrent_url}{reading_path}")
+                expect(page.get_by_role("status")).to_have_text("Narration pending.")
             page.context.clear_cookies()
+        finally:
+            worker.kill()
+            worker.wait(timeout=5)
 
+    try:
         with running_library(NARRATION_SYNTHESIZER=synthesize, NARRATION_TRANSCRIBER=transcribe,
                              AGENT_TOKEN="test-agent-token") as url:
             for headers in ({}, {"Authorization": "Bearer test-agent-token"}):
@@ -264,9 +305,10 @@ def test_restart_marks_stranded_narration_interrupted_without_retry(page, runnin
             assert retry_started.wait(3)
             form = {key: values[0] for key, values in parse_qs(submitted.value.post_data).items()}
             assert page.request.post(endpoint, form=form, max_redirects=0).status == 303
-            release.set()
-            workers[0].join(3)
-            assert not workers[0].is_alive()
+            with running_library() as concurrent_url:
+                page.goto(f"{concurrent_url}{reading_path}")
+                expect(page.get_by_role("status")).to_have_text("Narration pending.")
+            page.goto(endpoint.removesuffix('/narration'))
             page.get_by_role("link", name="Check narration status").click()
             expect(page.get_by_role("status")).to_have_text("Narration pending.")
             finish_retry.set()
@@ -277,7 +319,6 @@ def test_restart_marks_stranded_narration_interrupted_without_retry(page, runnin
             expect(page.get_by_text("Verification is incomplete.")).to_be_visible()
             assert requests == [original]
     finally:
-        release.set()
         finish_retry.set()
         finish_verification.set()
 

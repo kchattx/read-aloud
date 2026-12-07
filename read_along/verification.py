@@ -11,6 +11,7 @@ from narration_wording import WORD, spoken_words
 
 SENTENCE_END = re.compile(r"[.!?…][\s\"'”’)]*$")
 TITLE_ABBREVIATIONS = {"mr", "mrs", "ms", "dr", "prof"}
+TITLE_GAP = re.compile(r"\.(?:\s+['\"]|\s*[“‘])?\s*")
 
 
 def check_wording(original, transcript):
@@ -44,7 +45,7 @@ def build_track(audio, original, intervals):
             sentences.append(parts)
         else:
             gap = original[cursor:words[index + 1].start()]
-            abbreviation = word[0].casefold() in TITLE_ABBREVIATIONS and gap.rstrip() == "."
+            abbreviation = word[0].casefold() in TITLE_ABBREVIATIONS and TITLE_GAP.fullmatch(gap)
             if re.search(r"\n\s*\n", gap) or (not abbreviation and SENTENCE_END.search(gap)):
                 boundary = len(gap.rstrip())
                 parts.append(gap[:boundary])
