@@ -1,0 +1,9 @@
+{
+  "reference": "Dr. Vela paid $12. The gate stayed open.",
+  "transcript": "Doctor Vela paid twelve dollars. The gate stayed open.",
+  "manual_ms": {"0:0": [100, 300], "0:2": [400, 600], "0:5": [1000, 1200]},
+  "predicted_ms": {
+    "asr": {"0:0": [120, 340], "0:2": [350, 610], "0:5": null},
+    "forced": {"0:0": [110, 290], "0:2": [410, 595], "0:5": [1030, 1190]}
+  }
+}
