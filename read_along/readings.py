@@ -13,6 +13,13 @@ def init_database(path):
                 source_url TEXT
             )
         """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS narrations (
+                reading_id INTEGER PRIMARY KEY REFERENCES readings(id),
+                status TEXT NOT NULL CHECK (status IN ('pending', 'available', 'failed')),
+                audio BLOB
+            )
+        """)
 
 
 def database():
@@ -50,3 +57,37 @@ def get_reading(reading_id):
         "SELECT id, original_text, source_url FROM readings WHERE id = ?",
         (reading_id,),
     ).fetchone()
+
+
+def narration_status(reading_id):
+    row = database().execute(
+        "SELECT status FROM narrations WHERE reading_id = ?", (reading_id,),
+    ).fetchone()
+    return row["status"] if row else None
+
+
+def begin_narration(reading_id):
+    db = database()
+    with db:
+        result = db.execute(
+            "INSERT INTO narrations VALUES (?, 'pending', NULL) ON CONFLICT DO NOTHING",
+            (reading_id,),
+        )
+    return result.rowcount == 1
+
+
+def finish_narration(reading_id, audio):
+    db = database()
+    with db:
+        db.execute(
+            "UPDATE narrations SET status = ?, audio = ? WHERE reading_id = ?",
+            ("available" if audio is not None else "failed", audio, reading_id),
+        )
+
+
+def playable_audio(reading_id):
+    row = database().execute(
+        "SELECT audio FROM narrations WHERE reading_id = ? AND status = 'available'",
+        (reading_id,),
+    ).fetchone()
+    return row["audio"] if row else None

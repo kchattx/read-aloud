@@ -1,4 +1,7 @@
 import re
+import wave
+from io import BytesIO
+from time import monotonic, sleep
 
 import pytest
 from werkzeug.security import generate_password_hash
@@ -12,13 +15,14 @@ SUBMIT = "/api/readings"
 
 @pytest.fixture
 def configured_app(tmp_path):
-    def start(token="agent-test-token"):
+    def start(token="agent-test-token", **config):
         return create_app({
             "DATABASE": tmp_path / "library.sqlite3",
             "SECRET_KEY": "test-only-signing-key",
             "OWNER_PASSWORD_HASH": generate_password_hash("owner-password"),
             "SESSION_COOKIE_SECURE": False,
             "AGENT_TOKEN": token,
+            **config,
         })
     return start
 
@@ -64,6 +68,48 @@ def test_agent_credential_cannot_read_or_use_owner_library(configured_app):
         assert text not in response.get_data(as_text=True)
     assert agent.post("/", headers=AGENT, data={"original_text": text}).status_code == 403
     assert agent.get(SUBMIT, headers=AGENT).status_code == 405
+
+
+def test_agent_credential_cannot_request_narration_or_fetch_playable_audio(configured_app):
+    buffer = BytesIO()
+    with wave.open(buffer, "wb") as audio:
+        audio.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+        audio.writeframes(b"\0\0" * 8000)
+    wav = buffer.getvalue()
+    app = configured_app(NARRATION_SYNTHESIZER=lambda _text: wav)
+    agent = app.test_client()
+    assert agent.post(SUBMIT, headers=AGENT, json={"original_text": "Narrate this Reading."}).status_code == 201
+
+    owner = sign_in(app)
+    library = owner.get("/").get_data(as_text=True)
+    detail_url = re.search(r'href="(/readings/\d+)"', library)[1]
+    detail = owner.get(detail_url).get_data(as_text=True)
+    narration_url = re.search(r'action="([^"]+/narration)"', detail)[1]
+    csrf = re.search(r'name="csrf_token" value="([^"]+)"', detail)[1]
+    form = {"csrf_token": csrf}
+    assert agent.post(narration_url, headers=AGENT, data=form).status_code == 403
+
+    assert owner.post(narration_url, data=form).status_code == 303
+    deadline = monotonic() + 5
+    while True:
+        detail = owner.get(detail_url).get_data(as_text=True)
+        assert "Narration failed" not in detail
+        media = re.search(r'src="([^"]+/audio\.wav)"', detail)
+        if media:
+            break
+        assert monotonic() < deadline, "Owner narration did not become available"
+        sleep(0.02)
+
+    media_url = media[1]
+    response = owner.get(media_url)
+    assert response.status_code == 200
+    assert response.data == wav
+
+    for headers in (AGENT, {**AGENT, "Range": "bytes=0-15"}):
+        response = agent.get(media_url, headers=headers)
+        assert response.status_code == 302
+        assert response.headers["Location"] == "/login"
+        assert response.mimetype != "audio/wav"
 
 
 @pytest.mark.parametrize("headers", [{}, {"Authorization": "Bearer wrong"},

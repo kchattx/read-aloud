@@ -15,6 +15,18 @@ READ_ALONG_SESSION_COOKIE_SECURE=false uv run flask --app read_along run
 
 Open <http://127.0.0.1:5000> and sign in with the password you entered. The app stores Readings in `instance/library.sqlite3` by default; set `READ_ALONG_DATABASE` to use a different file. The cookie override is for local HTTP only. For hosted use, keep the default secure cookies, serve over HTTPS, and persist the signing key and database across restarts.
 
+## Narration
+
+Configure `create_app({"NARRATION_SYNTHESIZER": synthesize})` with a callable that
+takes a Reading's original text and returns browser-playable WAV bytes or raises
+on failure. The browser tests use a deterministic synthetic WAV. The default app
+has no synthesis provider configured; any previously saved audio remains playable.
+
+Use **Request narration** on a saved Reading, then **Check narration status** if
+it is pending. Each Reading gets one attempt; retry and regeneration are not
+supported. Synthesis runs in-process, so keep the app running until it finishes.
+Stopping the process mid-attempt can leave that Reading pending.
+
 ## Submit from the homelab agent
 
 Set `READ_ALONG_AGENT_TOKEN` in the deployment's secret configuration and give the same token to the homelab agent. Generate a dedicated token with `uv run python -c 'import secrets; print("agent_" + secrets.token_urlsafe(32))'`. Send it only over HTTPS outside local development. To rotate or revoke it, replace or remove the setting and restart all app processes. When unset or empty, agent submissions are disabled.
