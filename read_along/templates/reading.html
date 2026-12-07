@@ -4,7 +4,6 @@
   <a href="{{ url_for('library') }}">Back to Library</a>
   <h1>Reading</h1>
   {% if document %}<p><a href="{{ url_for('reading_original', reading_id=reading.id) }}">Download original</a></p>{% endif %}
-  {% if reading.source_url %}<p><a href="{{ reading.source_url }}">Source page</a></p>{% endif %}
   {% if narration == 'available' %}
     <p role="status">Narration available.</p>
     <audio id="playable-audio" controls preload="metadata" aria-label="Playable audio"

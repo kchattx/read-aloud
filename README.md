@@ -1,6 +1,6 @@
 # Read Along
 
-Read Along is a private, single-owner library for pasted text. Use the library to save and reopen a Reading, optionally with a link back to its source.
+Read Along is a private, single-owner library for uploaded documents. Preview a UTF-8 TXT, Markdown, or DOCX document before saving it as a Reading. You can download the original for Readings saved from an upload.
 
 ## Run locally
 
@@ -62,8 +62,8 @@ Use **Request narration** on a saved Reading, then **Check narration status** if
 it is pending. Synthesis runs in-process. Instances sharing a database must use
 the same database path and a filesystem that supports `flock`; keep the attempt
 lock files alongside the database while the app runs. On startup, pending
-narration becomes **Interrupted** only if no live worker holds its attempt lock. The original text and
-source link remain available, and only the owner can start a fresh attempt with
+narration becomes **Interrupted** only if no live worker holds its attempt lock. The original text
+remains available, and only the owner can start a fresh attempt with
 **Try again**. Provider failures and completed narration cannot be retried.
 
 ### Resume position
@@ -74,21 +74,9 @@ actions. Across players, the server applies claims in database acceptance order,
 so device clock skew cannot block takeover. If claims from different devices
 cross in flight, the last accepted claim wins even if its action happened first.
 
-## Submit from the homelab agent
+## Upgrading from pasted text
 
-Set `READ_ALONG_AGENT_TOKEN` in the deployment's secret configuration and give the same token to the homelab agent. Generate a dedicated token with `uv run python -c 'import secrets; print("agent_" + secrets.token_urlsafe(32))'`. Send it only over HTTPS outside local development. To rotate or revoke it, replace or remove the setting and restart all app processes. When unset or empty, agent submissions are disabled.
-
-Send `POST /api/readings` with `Authorization: Bearer <token>`, `Content-Type: application/json`, and a body such as:
-
-```json
-{"original_text": "The text to save.", "source_url": "https://example.org/source"}
-```
-
-`original_text` must be a nonblank string and is saved verbatim. `source_url` may be omitted or `null`; otherwise it must be an absolute HTTP(S) URL with a hostname. Surrounding whitespace on the URL is stripped, and the server never fetches it. Extra fields are rejected. Numerical text limits are deferred to provider findings.
-
-Success returns `201` with `{"status":"saved"}`. It creates a Reading without starting narration, and returns no Reading ID or library link. Missing or invalid credentials return `401`; invalid submissions return `400`. Both errors have a JSON `error` message and create no Reading. Each successful POST creates a separate Reading, even for identical input. A retry after an ambiguous timeout can create a duplicate, so avoid automatic retries in that case.
-
-The bearer token grants submission only. Library access and future owner-only actions require the owner session.
+Existing Readings keep their text, audio, verification, and Resume position. Startup removes legacy source links. Readings without a retained original file have no original download. The old `POST /api/readings` endpoint and `READ_ALONG_AGENT_TOKEN` setting are retired.
 
 ## Verify
 

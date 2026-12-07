@@ -2,6 +2,7 @@ from contextlib import closing, contextmanager
 from io import BytesIO
 import sqlite3
 from subprocess import PIPE, Popen
+import sqlite3
 import sys
 from threading import Event, Thread, current_thread
 from urllib.parse import parse_qs, urlsplit
@@ -49,6 +50,14 @@ def sign_in(page, url):
     page.goto(f"{url}/login")
     page.get_by_label("Password").fill("owner-test-password")
     page.get_by_role("button", name="Sign in").click()
+
+
+def save_text_document(page, text):
+    page.get_by_label("Document").set_input_files({
+        "name": "reading.txt", "mimeType": "text/plain", "buffer": text.encode("utf-8"),
+    })
+    page.get_by_role("button", name="Preview document").click()
+    page.get_by_role("button", name="Save document").click()
 
 
 def test_owner_previews_and_saves_markdown_on_mobile(page, running_library):
@@ -237,8 +246,7 @@ def test_owner_can_restore_playable_reading_from_trash(page, running_library):
         **config,
     ) as url:
         sign_in(page, url)
-        page.get_by_label("Reading text").fill("A Reading to narrate.")
-        page.get_by_role("button", name="Save Reading").click()
+        save_text_document(page, "A Reading to narrate.")
         path = urlsplit(page.url).path
         page.get_by_role("button", name="Request narration").click()
         check_narration_outcome(page, "Narration available.")
@@ -363,8 +371,7 @@ def test_late_narration_cannot_publish_after_restore(page, running_library):
 
     with running_library(NARRATION_SYNTHESIZER=delayed_synthesis) as url:
         sign_in(page, url)
-        page.get_by_label("Reading text").fill("A Reading to narrate.")
-        page.get_by_role("button", name="Save Reading").click()
+        save_text_document(page, "A Reading to narrate.")
         page.get_by_role("button", name="Request narration").click()
         assert started.wait(5)
         try:
@@ -388,8 +395,7 @@ def test_late_narration_cannot_publish_after_restore(page, running_library):
 def test_owner_can_play_and_seek_playable_audio(page, running_library):
     with running_library(NARRATION_SYNTHESIZER=synthetic_wav) as url:
         sign_in(page, url)
-        page.get_by_label("Reading text").fill("A Reading to narrate.")
-        page.get_by_role("button", name="Save Reading").click()
+        save_text_document(page, "A Reading to narrate.")
         expect(page.get_by_label("Playable audio")).to_have_count(0)
         page.get_by_role("button", name="Request narration").click()
         check_narration_outcome(page, "Narration available.")
@@ -423,8 +429,7 @@ def test_owner_can_play_and_seek_playable_audio(page, running_library):
 def test_resume_position_survives_restart(page, running_library):
     with running_library(NARRATION_SYNTHESIZER=synthetic_wav) as url:
         sign_in(page, url)
-        page.get_by_label("Reading text").fill("A Reading to narrate.")
-        page.get_by_role("button", name="Save Reading").click()
+        save_text_document(page, "A Reading to narrate.")
         page.get_by_role("button", name="Request narration").click()
         check_narration_outcome(page, "Narration available.")
         audio = page.get_by_label("Playable audio")
@@ -460,8 +465,7 @@ def test_resume_position_survives_restart(page, running_library):
 def test_delayed_same_player_claim_cannot_undo_backward_seek(page, running_library):
     with running_library(NARRATION_SYNTHESIZER=synthetic_wav) as url:
         sign_in(page, url)
-        page.get_by_label("Reading text").fill("A Reading to narrate.")
-        page.get_by_role("button", name="Save Reading").click()
+        save_text_document(page, "A Reading to narrate.")
         page.get_by_role("button", name="Request narration").click()
         check_narration_outcome(page, "Narration available.")
         audio = page.get_by_label("Playable audio")
@@ -484,8 +488,7 @@ def test_delayed_same_player_claim_cannot_undo_backward_seek(page, running_libra
 def test_resume_position_orders_devices_by_server_arrival_despite_clock_skew(page, new_context, running_library):
     with running_library(NARRATION_SYNTHESIZER=synthetic_wav) as url:
         sign_in(page, url)
-        page.get_by_label("Reading text").fill("A Reading to narrate.")
-        page.get_by_role("button", name="Save Reading").click()
+        save_text_document(page, "A Reading to narrate.")
         page.get_by_role("button", name="Request narration").click()
         check_narration_outcome(page, "Narration available.")
         reading_url = page.url
@@ -515,8 +518,7 @@ def test_pending_narration_can_fail_without_losing_original_reading(page, runnin
     with running_library(NARRATION_SYNTHESIZER=fail) as url:
         sign_in(page, url)
         original = "Original café text.\n\nKeep this paragraph."
-        page.get_by_label("Reading text").fill(original)
-        page.get_by_role("button", name="Save Reading").click()
+        save_text_document(page, original)
         assert page.request.post(f"{page.url}/narration").status == 400
         try:
             page.get_by_role("button", name="Request narration").click()
@@ -534,8 +536,7 @@ def test_owner_can_reopen_original_text_after_restart(page, running_library):
     text = "\n  A café costs $12.\n\n<Keep this wording> & spacing.  \n"
     with running_library() as url:
         sign_in(page, url)
-        page.get_by_label("Reading text").fill(text)
-        page.get_by_role("button", name="Save Reading").click()
+        save_text_document(page, text)
         expect(page.get_by_role("article")).to_be_visible()
 
     with running_library() as url:
@@ -553,7 +554,6 @@ def test_restart_marks_stranded_narration_interrupted_without_retry(page, runnin
     retry_started = Event()
     verification_started = Event()
     original = "A Reading to narrate."
-    source = "https://example.invalid/original"
 
     requests = []
 
@@ -589,9 +589,7 @@ server.serve_forever()
         try:
             url = f"http://127.0.0.1:{int(worker.stdout.readline())}"
             sign_in(page, url)
-            page.get_by_label("Reading text").fill(original)
-            page.get_by_label("Source link").fill(source)
-            page.get_by_role("button", name="Save Reading").click()
+            save_text_document(page, original)
             reading_path = urlsplit(page.url).path
             page.get_by_role("button", name="Request narration").click()
             expect(page.get_by_role("status")).to_have_text("Narration pending.")
@@ -613,7 +611,6 @@ server.serve_forever()
             page.get_by_role("link", name=original).click()
             expect(page.get_by_role("status")).to_have_text("Narration interrupted.")
             expect(page.get_by_role("article")).to_have_text(original)
-            expect(page.get_by_role("link", name="Source page")).to_have_attribute("href", source)
             expect(page.get_by_role("button", name="Try again")).to_be_visible()
             assert requests == []
             endpoint = f"{page.url}/narration"
@@ -641,28 +638,43 @@ server.serve_forever()
         finish_verification.set()
 
 
-def test_owner_can_save_a_source_link_as_a_reference(page, running_library):
+def test_owner_can_reopen_migrated_reading_with_playback(page, running_library, tmp_path):
+    original = "  A café.\n"
+    wav = synthetic_wav("A Reading to narrate.")
+    with closing(sqlite3.connect(tmp_path / "library.sqlite3")) as db, db:
+        db.executescript(r"""
+            CREATE TABLE readings (id INTEGER PRIMARY KEY, original_text TEXT NOT NULL, source_url TEXT);
+            CREATE TABLE narrations (reading_id INTEGER PRIMARY KEY REFERENCES readings(id),
+                status TEXT NOT NULL, audio BLOB, attempt_id TEXT);
+            CREATE TABLE playback_progress (reading_id INTEGER PRIMARY KEY REFERENCES narrations(reading_id),
+                position REAL NOT NULL);
+            CREATE TABLE verifications (reading_id INTEGER PRIMARY KEY REFERENCES narrations(reading_id),
+                status TEXT NOT NULL, track TEXT);
+            INSERT INTO playback_progress VALUES (42, 3);
+            INSERT INTO verifications VALUES (42, 'verified',
+                '[["  ", {"text":"A","start":0,"end":1}, " ", {"text":"café","start":1,"end":2}, ".\n"]]');
+        """)
+        db.execute("INSERT INTO readings VALUES (42, ?, ?)", (original, "https://example.invalid/source"))
+        db.execute("INSERT INTO narrations VALUES (42, 'available', ?, NULL)", (wav,))
+
     with running_library() as url:
         sign_in(page, url)
-        source = "https://example.invalid/original?chapter=1&section=2"
-        requests = []
-        page.on("request", lambda request: requests.append(request.url))
-        page.get_by_label("Reading text").fill("An excerpt from chapter one.")
-        page.get_by_label("Source link").fill(source)
-        page.get_by_role("button", name="Save Reading").click()
-        page.get_by_role("link", name="Back to Library").click()
-        page.get_by_role("link", name="An excerpt from chapter one.").click()
-        expect(page.get_by_role("link", name="Source page")).to_have_attribute("href", source)
-        expect(page.get_by_role("article")).to_have_text("An excerpt from chapter one.")
-        assert all(request.startswith(f"{url}/") for request in requests)
+        page.get_by_role("link", name="A café.").click()
+        assert page.url == f"{url}/readings/42"
+        expect(page.get_by_role("link", name="Source page")).to_have_count(0)
+        expect(page.get_by_role("link", name="Download original")).to_have_count(0)
+        assert page.request.get(f"{page.url}/original").status == 404
+        expect(page.get_by_text("Verified read-along is available.")).to_be_visible()
+        assert page.get_by_role("article").text_content() == original
+        expect(page.get_by_label("Playable audio")).to_have_js_property("currentTime", 3)
+        assert page.request.get(f"{page.url}/audio.wav?download=1").body() == wav
 
 
 def test_anonymous_requests_cannot_access_private_readings(page, running_library):
     with running_library() as url:
         sign_in(page, url)
         text = "Private Reading contents"
-        page.get_by_label("Reading text").fill(text)
-        page.get_by_role("button", name="Save Reading").click()
+        save_text_document(page, text)
         expect(page.get_by_role("article")).to_have_text(text)
         reading_url = page.url
         page.get_by_role("link", name="Back to Library").click()
@@ -672,4 +684,3 @@ def test_anonymous_requests_cannot_access_private_readings(page, running_library
             assert response.status == 302
             assert response.headers["location"] == "/login"
             assert text not in response.text()
-        assert page.request.post(f"{url}/", form={"original_text": text}).status == 403

@@ -4,7 +4,7 @@ from threading import Event
 import pytest
 from playwright.sync_api import expect
 
-from test_library import browser_context_args, running_library, sign_in, synthetic_wav
+from test_library import browser_context_args, running_library, save_text_document, sign_in, synthetic_wav
 
 
 FIRST_SENTENCE = "Mr. Lee paid $12 and $20."
@@ -15,8 +15,7 @@ TIMINGS = [(0.5, 1), (1, 1.5), (1.5, 2), (2, 3), (3, 3.5), (3.5, 4), (4, 5), (5,
 
 def open_narrated_reading(page, url):
     sign_in(page, url)
-    page.get_by_label("Reading text").fill(ORIGINAL)
-    page.get_by_role("button", name="Save Reading").click()
+    save_text_document(page, ORIGINAL)
     page.get_by_role("button", name="Request narration").click()
 
 

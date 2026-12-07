@@ -35,39 +35,51 @@ def sign_in(app):
     return owner
 
 
-def test_agent_can_save_original_text_and_source_for_owner(configured_app):
-    text = "  A café.\n\nOriginal spacing.  "
-    source = "https://example.invalid/original"
-    response = configured_app().test_client().post(
-        SUBMIT, headers=AGENT, json={"original_text": text, "source_url": source}
-    )
-    assert response.status_code == 201
-    assert response.json == {"status": "saved"}
-    assert "Location" not in response.headers
-    assert "Set-Cookie" not in response.headers
+def test_retired_agent_endpoint_cannot_create_a_reading(configured_app):
+    app = configured_app()
+    owner = sign_in(app)
+    payload = {"original_text": "Rejected", "source_url": "https://example.invalid/"}
+    for client, headers in ((app.test_client(), AGENT), (owner, {})):
+        assert client.post(SUBMIT, headers=headers, json=payload).status_code == 404
+    assert "No saved Readings yet." in owner.get("/").get_data(as_text=True)
 
+
+def test_owner_can_only_add_readings_by_upload(configured_app):
     owner = sign_in(configured_app())
     library = owner.get("/").get_data(as_text=True)
-    detail_url = re.search(r'href="(/readings/\d+)"', library)[1]
-    detail = owner.get(detail_url).get_data(as_text=True)
-    assert text in detail
-    assert f'href="{source}"' in detail
+    assert 'name="document"' in library
+    assert 'name="original_text"' not in library
+    assert 'name="source_url"' not in library
+    csrf = re.search(r'name="csrf_token" value="([^"]+)"', library)[1]
+    assert owner.post("/", data={"csrf_token": csrf, "original_text": "Rejected"}).status_code == 405
+    assert "No saved Readings yet." in owner.get("/").get_data(as_text=True)
+
+
+def upload_reading(owner, text):
+    library = owner.get("/").get_data(as_text=True)
+    csrf = re.search(r'name="csrf_token" value="([^"]+)"', library)[1]
+    preview = owner.post("/documents", data={
+        "csrf_token": csrf, "document": (BytesIO(text.encode()), "reading.txt"),
+    })
+    assert preview.status_code == 303
+    saved = owner.post(preview.headers["Location"], data={"csrf_token": csrf, "action": "save"})
+    assert saved.status_code == 303
+    return saved.headers["Location"]
 
 
 def test_agent_credential_cannot_read_or_use_owner_library(configured_app):
     app = configured_app()
     agent = app.test_client()
     text = "Private Reading contents"
-    assert agent.post(SUBMIT, headers=AGENT, json={"original_text": text}).status_code == 201
-    library = sign_in(app).get("/").get_data(as_text=True)
-    detail_url = re.search(r'href="(/readings/\d+)"', library)[1]
+    detail_url = upload_reading(sign_in(app), text)
     for url in ("/", detail_url):
         response = agent.get(url, headers=AGENT)
         assert response.status_code == 302
         assert response.headers["Location"] == "/login"
         assert text not in response.get_data(as_text=True)
-    assert agent.post("/", headers=AGENT, data={"original_text": text}).status_code == 403
-    assert agent.get(SUBMIT, headers=AGENT).status_code == 405
+    assert agent.post("/documents", headers=AGENT, data={
+        "document": (BytesIO(text.encode()), "reading.txt"),
+    }).status_code == 403
 
 
 def test_agent_credential_cannot_request_narration_or_fetch_playable_audio(configured_app):
@@ -78,11 +90,8 @@ def test_agent_credential_cannot_request_narration_or_fetch_playable_audio(confi
     wav = buffer.getvalue()
     app = configured_app(NARRATION_SYNTHESIZER=lambda _text: wav)
     agent = app.test_client()
-    assert agent.post(SUBMIT, headers=AGENT, json={"original_text": "Narrate this Reading."}).status_code == 201
-
     owner = sign_in(app)
-    library = owner.get("/").get_data(as_text=True)
-    detail_url = re.search(r'href="(/readings/\d+)"', library)[1]
+    detail_url = upload_reading(owner, "Narrate this Reading.")
     detail = owner.get(detail_url).get_data(as_text=True)
     narration_url = re.search(r'action="([^"]+/narration)"', detail)[1]
     csrf = re.search(r'name="csrf_token" value="([^"]+)"', detail)[1]
@@ -110,47 +119,3 @@ def test_agent_credential_cannot_request_narration_or_fetch_playable_audio(confi
         assert response.status_code == 302
         assert response.headers["Location"] == "/login"
         assert response.mimetype != "audio/wav"
-
-
-@pytest.mark.parametrize("headers", [{}, {"Authorization": "Bearer wrong"},
-                                     {"Authorization": "Basic YWdlbnQ6YWdlbnQtdGVzdC10b2tlbg=="}])
-def test_unauthenticated_requests_do_not_save(configured_app, headers):
-    app = configured_app()
-    response = app.test_client().post(SUBMIT, headers=headers, json={"original_text": "Rejected"})
-    assert response.status_code == 401
-    assert response.headers["WWW-Authenticate"] == "Bearer"
-    assert response.json["error"]
-    assert '/readings/' not in sign_in(app).get("/").get_data(as_text=True)
-
-
-def test_removing_or_replacing_token_revokes_old_access(configured_app):
-    for token in ("", "replacement-token"):
-        app = configured_app(token)
-        response = app.test_client().post(SUBMIT, headers=AGENT, json={"original_text": "Rejected"})
-        assert response.status_code == 401
-        assert '/readings/' not in sign_in(app).get("/").get_data(as_text=True)
-
-
-@pytest.mark.parametrize("body", [
-    "not JSON", "[]", "{}", '{"original_text": 5}', '{"original_text": "  "}',
-    '{"original_text": "Text", "source_url": "javascript:alert(1)"}',
-    '{"original_text": "Text", "source_url": "https://not a host"}',
-    '{"original_text": "Text", "source_url": 5}',
-    '{"original_text": "Text", "start_narration": true}',
-    r'{"original_text": "\ud800"}',
-])
-def test_invalid_submissions_do_not_save(configured_app, body):
-    app = configured_app()
-    response = app.test_client().post(SUBMIT, headers=AGENT, data=body, content_type="application/json")
-    assert response.status_code == 400
-    assert response.json["error"]
-    assert '/readings/' not in sign_in(app).get("/").get_data(as_text=True)
-
-
-def test_identical_submissions_create_separate_readings(configured_app):
-    app = configured_app()
-    agent = app.test_client()
-    for _ in range(2):
-        assert agent.post(SUBMIT, headers=AGENT, json={"original_text": "Same text"}).status_code == 201
-    library = sign_in(app).get("/").get_data(as_text=True)
-    assert len(set(re.findall(r'href="(/readings/\d+)"', library))) == 2

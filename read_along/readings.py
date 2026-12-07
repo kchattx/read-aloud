@@ -77,11 +77,13 @@ def init_database(path):
         db.execute("""
             CREATE TABLE IF NOT EXISTS readings (
                 id INTEGER PRIMARY KEY,
-                original_text TEXT NOT NULL,
-                source_url TEXT
+                original_text TEXT NOT NULL
             )
         """)
-        if "trashed_at" not in {column[1] for column in db.execute("PRAGMA table_info(readings)")}:
+        reading_columns = {column[1] for column in db.execute("PRAGMA table_info(readings)")}
+        if "source_url" in reading_columns:
+            db.execute("ALTER TABLE readings DROP COLUMN source_url")
+        if "trashed_at" not in reading_columns:
             db.execute("ALTER TABLE readings ADD COLUMN trashed_at INTEGER")
         db.execute(f"CREATE TABLE IF NOT EXISTS narrations {NARRATION_COLUMNS}")
         if "attempt_id" not in {column[1] for column in db.execute("PRAGMA table_info(narrations)")}:
@@ -149,16 +151,6 @@ def close_database(_error):
         db.close()
 
 
-def save_reading(original_text, source_url=None):
-    db = database()
-    with db:
-        result = db.execute(
-            "INSERT INTO readings (original_text, source_url) VALUES (?, ?)",
-            (original_text, source_url),
-        )
-    return result.lastrowid
-
-
 def list_readings():
     return database().execute("""
         SELECT id, substr(ltrim(original_text, char(9, 10, 13, 32)), 1, 100) AS preview
@@ -168,7 +160,7 @@ def list_readings():
 
 def get_reading(reading_id, *, include_text=True):
     saved = database().execute(
-        "SELECT id, original_text, source_url FROM readings WHERE id = ? AND trashed_at IS NULL",
+        "SELECT id, original_text FROM readings WHERE id = ? AND trashed_at IS NULL",
         (reading_id,),
     ).fetchone()
     if saved is not None and include_text:

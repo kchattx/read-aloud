@@ -7,7 +7,7 @@ from io import BytesIO
 from pathlib import Path
 from threading import Thread
 from time import time
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
 from flask import Flask, Response, abort, jsonify, redirect, render_template, request, send_file, session, stream_with_context, url_for
 from werkzeug.exceptions import RequestEntityTooLarge
@@ -43,18 +43,6 @@ def require_csrf():
         abort(400)
 
 
-def is_source_link(value):
-    if any(character.isspace() or ord(character) < 32 or character == "\\" for character in value):
-        return False
-    try:
-        parsed = urlsplit(value)
-        return parsed.scheme in {"http", "https"} and bool(parsed.hostname) and (
-            parsed.port is None or 0 < parsed.port <= 65535
-        )
-    except ValueError:
-        return False
-
-
 def create_app(config=None):
     app = Flask(__name__)
     app.config.from_mapping(
@@ -73,8 +61,6 @@ def create_app(config=None):
         app.config.update(config)
     if app.config['NARRATION_SYNTHESIZER'] is None and (key := os.getenv('SPEECHIFY_API_KEY')):
         app.config['NARRATION_SYNTHESIZER'] = speechify.Speechify(partial(speechify.request_stream, key))
-    if not isinstance(app.config.get("AGENT_TOKEN", ""), str):
-        raise RuntimeError("READ_ALONG_AGENT_TOKEN must be a string.")
     if not app.secret_key or not app.config["OWNER_PASSWORD_HASH"]:
         raise RuntimeError("Configure READ_ALONG_SECRET_KEY and READ_ALONG_OWNER_PASSWORD_HASH.")
     Path(app.config["DATABASE"]).parent.mkdir(parents=True, exist_ok=True)
@@ -100,40 +86,6 @@ def create_app(config=None):
         )
         return response
 
-    @app.post("/api/readings")
-    def submit_reading():
-        expected = app.config.get("AGENT_TOKEN", "")
-        credential = request.authorization
-        if (
-            not expected
-            or credential is None
-            or credential.type != "bearer"
-            or not credential.token
-            or not secrets.compare_digest(expected.encode(), credential.token.encode())
-        ):
-            return jsonify(error="Valid agent bearer token required."), 401, {
-                "WWW-Authenticate": "Bearer"
-            }
-        payload = request.get_json(silent=True)
-        if not isinstance(payload, dict) or payload.keys() - {"original_text", "source_url"}:
-            return jsonify(error="Send a JSON object with original_text and optional source_url."), 400
-        text = payload.get("original_text")
-        if not isinstance(text, str) or not text.strip():
-            return jsonify(error="Enter Reading text."), 400
-        source_url = payload.get("source_url")
-        if source_url is not None:
-            if not isinstance(source_url, str) or not is_source_link(source_url.strip()):
-                return jsonify(error="Enter an HTTP or HTTPS source link."), 400
-            source_url = source_url.strip()
-        try:
-            text.encode("utf-8")
-            if source_url is not None:
-                source_url.encode("utf-8")
-        except UnicodeEncodeError:
-            return jsonify(error="Reading text and source link must be valid Unicode."), 400
-        readings.save_reading(text, source_url)
-        return jsonify(status="saved"), 201
-
     @app.route("/login", methods=["GET", "POST"])
     def login():
         if request.method == "POST":
@@ -153,29 +105,9 @@ def create_app(config=None):
         session.clear()
         return redirect(url_for("login"), code=303)
 
-    @app.route("/", methods=["GET", "POST"])
+    @app.get("/")
     @owner_required
     def library():
-        if request.method == "POST":
-            require_csrf()
-            # HTML form submission serializes textarea line breaks as CRLF.
-            text = request.form.get("original_text", "").replace("\r\n", "\n")
-            source_url = request.form.get("source_url", "").strip()
-            error = None
-            if not text.strip():
-                error = "Enter Reading text."
-            elif source_url and not is_source_link(source_url):
-                error = "Enter an HTTP or HTTPS source link."
-            if error:
-                return render_template(
-                    "library.html",
-                    readings=readings.list_readings(),
-                    text=text,
-                    source_url=source_url,
-                    error=error,
-                ), 400
-            reading_id = readings.save_reading(text, source_url or None)
-            return redirect(url_for("reading", reading_id=reading_id), code=303)
         return render_template("library.html", readings=readings.list_readings())
 
     @app.get("/readings/<int:reading_id>")

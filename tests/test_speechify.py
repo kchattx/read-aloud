@@ -7,7 +7,7 @@ import pytest
 from playwright.sync_api import expect
 
 from read_along.speechify import Speechify
-from test_library import browser_context_args, check_narration_outcome, running_library, sign_in
+from test_library import browser_context_args, check_narration_outcome, running_library, save_text_document, sign_in
 
 
 def event(kind, **payload):
@@ -67,8 +67,7 @@ def test_owner_narration_with_streamed_marks(page, running_library, outcome):
     with running_library(NARRATION_SYNTHESIZER=Speechify(stream),
                          NARRATION_TRANSCRIBER=transcribe) as url:
         sign_in(page, url)
-        page.get_by_label('Reading text').fill(original)
-        page.get_by_role('button', name='Save Reading').click()
+        save_text_document(page, original)
         page.get_by_role('button', name='Request narration').click()
         if outcome in ('error', 'eof'):
             check_narration_outcome(page, 'Narration failed. Retry is unavailable.')
