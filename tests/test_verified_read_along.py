@@ -25,7 +25,7 @@ def synthesis(_text):
 
 def test_sentence_tap_takes_over_resume_position(page, new_context, running_library):
     with running_library(NARRATION_SYNTHESIZER=synthesis,
-                         NARRATION_TRANSCRIBER=lambda _: "Mr. Lee paid twelve dollars. Then left.",
+                         NARRATION_TRANSCRIBER=lambda _: TRANSCRIPT,
                          NARRATION_ALIGNER=lambda *_: TIMINGS) as url:
         open_narrated_reading(page, url)
         reading_url = page.url
@@ -45,6 +45,15 @@ def test_sentence_tap_takes_over_resume_position(page, new_context, running_libr
         second = other.get_by_label("Playable audio")
         expect(second).to_have_js_property("duration", 10)
         assert 6 <= second.evaluate("audio => audio.currentTime") < 7
+
+        # The passive restore must leave the first player's saves in control.
+        with page.expect_response(progress_url, timeout=3000):
+            first.evaluate("audio => audio.pause()")
+        position = first.evaluate("audio => audio.currentTime")
+        other.reload()
+        expect(second).to_have_js_property("currentTime", position)
+        with page.expect_response(progress_url):
+            first.evaluate("audio => audio.play()")
 
         with other.expect_response(progress_url):
             other.get_by_role("button", name="Then left.").tap()
