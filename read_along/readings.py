@@ -20,6 +20,12 @@ def init_database(path):
                 audio BLOB
             )
         """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS playback_progress (
+                reading_id INTEGER PRIMARY KEY REFERENCES narrations(reading_id),
+                position REAL NOT NULL CHECK (position >= 0)
+            )
+        """)
 
 
 def database():
@@ -91,3 +97,21 @@ def playable_audio(reading_id):
         (reading_id,),
     ).fetchone()
     return row["audio"] if row else None
+
+
+def playback_position(reading_id):
+    row = database().execute(
+        "SELECT position FROM playback_progress WHERE reading_id = ?", (reading_id,),
+    ).fetchone()
+    return row["position"] if row else 0
+
+
+def save_playback_position(reading_id, position):
+    db = database()
+    with db:
+        result = db.execute("""
+            INSERT INTO playback_progress (reading_id, position)
+            SELECT reading_id, ? FROM narrations WHERE reading_id = ? AND status = 'available'
+            ON CONFLICT (reading_id) DO UPDATE SET position = excluded.position
+        """, (position, reading_id))
+    return result.rowcount == 1

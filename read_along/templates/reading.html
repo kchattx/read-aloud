@@ -6,7 +6,11 @@
   {% if reading.source_url %}<p><a href="{{ reading.source_url }}">Source page</a></p>{% endif %}
   {% if narration == 'available' %}
     <p role="status">Narration available.</p>
-    <audio controls preload="metadata" aria-label="Playable audio" src="{{ url_for('reading_audio', reading_id=reading.id) }}"></audio>
+    <audio id="playable-audio" controls preload="metadata" aria-label="Playable audio"
+           src="{{ url_for('reading_audio', reading_id=reading.id) }}"
+           data-progress-url="{{ url_for('update_progress', reading_id=reading.id) }}"
+           data-position="{{ playback_position }}" data-csrf-token="{{ csrf_token() }}"></audio>
+    <script defer src="{{ url_for('static', filename='playback-progress.js') }}"></script>
   {% elif narration == 'pending' %}
     <p role="status">Narration pending.</p>
     <a href="{{ url_for('reading', reading_id=reading.id) }}">Check narration status</a>

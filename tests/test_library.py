@@ -1,6 +1,7 @@
 from contextlib import contextmanager
 from io import BytesIO
 from threading import Event, Thread
+from urllib.parse import parse_qs, urlsplit
 import wave
 
 import pytest
@@ -97,6 +98,43 @@ def test_owner_can_play_and_seek_playable_audio(page, running_library):
         page.get_by_role("button", name="Sign out").click()
         assert page.request.get(media_url, max_redirects=0).status == 302
         assert page.request.post(narration_url).status == 403
+
+
+def test_owner_can_resume_playable_audio_after_restart(page, running_library):
+    with running_library(NARRATION_SYNTHESIZER=synthetic_wav) as url:
+        sign_in(page, url)
+        page.get_by_label("Reading text").fill("A Reading to narrate.")
+        page.get_by_role("button", name="Save Reading").click()
+        page.get_by_role("button", name="Request narration").click()
+        check_narration_outcome(page, "Narration available.")
+        audio = page.get_by_label("Playable audio")
+        expect(audio).to_have_js_property("duration", 10)
+        with page.expect_response(lambda response: response.request.method == "POST", timeout=3000) as saved:
+            audio.evaluate("audio => audio.currentTime = 6")
+        assert saved.value.ok
+        progress_path = urlsplit(saved.value.url).path
+        form = {key: values[0] for key, values in parse_qs(saved.value.request.post_data).items()}
+        assert page.request.post(saved.value.url, form={"position": "2"}).status == 400
+        page.get_by_role("link", name="Back to Library").click()
+        page.get_by_role("button", name="Sign out").click()
+
+    with running_library(AGENT_TOKEN="test-agent-token") as url:
+        for headers in ({}, {"Authorization": "Bearer test-agent-token"}):
+            reading_response = page.request.get(
+                f"{url}{progress_path.removesuffix('/progress')}", headers=headers, max_redirects=0,
+            )
+            assert reading_response.status == 302
+            assert reading_response.headers["location"] == "/login"
+            assert page.request.post(
+                f"{url}{progress_path}", headers=headers, form={**form, "position": "2"},
+            ).status == 403
+        sign_in(page, url)
+        page.get_by_role("link", name="A Reading to narrate.").click()
+        audio = page.get_by_label("Playable audio")
+        expect(audio).to_have_js_property("currentTime", 6)
+        assert audio.evaluate("audio => audio.paused")
+        audio.evaluate("audio => audio.play()")
+        assert 6 <= audio.evaluate("audio => audio.currentTime") < 10
 
 
 def test_pending_narration_can_fail_without_losing_original_reading(page, running_library):

@@ -1,3 +1,4 @@
+import math
 import os
 import secrets
 from functools import wraps
@@ -164,10 +165,26 @@ def create_app(config=None):
         saved = readings.get_reading(reading_id)
         if saved is None:
             abort(404)
+        narration = readings.narration_status(reading_id)
         return render_template(
-            "reading.html", reading=saved, narration=readings.narration_status(reading_id),
+            "reading.html", reading=saved, narration=narration,
+            playback_position=readings.playback_position(reading_id) if narration == "available" else 0,
             narration_enabled=app.config["NARRATION_SYNTHESIZER"] is not None,
         )
+
+    @app.post("/readings/<int:reading_id>/progress")
+    @owner_required
+    def update_progress(reading_id):
+        require_csrf()
+        try:
+            position = float(request.form.get("position", ""))
+        except ValueError:
+            abort(400)
+        if not math.isfinite(position) or position < 0:
+            abort(400)
+        if not readings.save_playback_position(reading_id, position):
+            abort(404)
+        return "", 204
 
     def synthesize(reading_id, text, provider):
         with app.app_context():
