@@ -1,0 +1,8 @@
+[project]
+name = "read-along"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = ["flask>=3.1,<4"]
+
+[dependency-groups]
+dev = ["pytest-playwright>=0.7,<1", "playwright==1.60.0"]

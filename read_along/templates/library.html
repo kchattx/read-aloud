@@ -1,0 +1,30 @@
+{% extends 'base.html' %}
+{% block title %}Library · Read Along{% endblock %}
+{% block content %}
+  <h1>Library</h1>
+  <form method="post" action="{{ url_for('logout') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button>Sign out</button>
+  </form>
+  <h2>Add a Reading</h2>
+  {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+  <form method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label for="original-text">Reading text</label>
+    <textarea id="original-text" name="original_text" required>
+{{ text | default('') }}</textarea>
+    <label for="source-url">Source link (optional)</label>
+    <input id="source-url" name="source_url" type="url" inputmode="url" value="{{ source_url | default('') }}">
+    <button>Save Reading</button>
+  </form>
+  <h2>Saved Readings</h2>
+  {% if readings %}
+    <ul>
+      {% for reading in readings %}
+        <li><a href="{{ url_for('reading', reading_id=reading.id) }}">{{ reading.preview }}</a></li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <p>No saved Readings yet.</p>
+  {% endif %}
+{% endblock %}

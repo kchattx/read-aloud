@@ -1,0 +1,12 @@
+{% extends 'base.html' %}
+{% block title %}Sign in · Read Along{% endblock %}
+{% block content %}
+  <h1>Sign in to Read Along</h1>
+  {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+  <form method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required>
+    <button>Sign in</button>
+  </form>
+{% endblock %}
