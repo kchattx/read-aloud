@@ -9,6 +9,7 @@ from io import BytesIO
 
 WORD = re.compile(r"[$€£]?\d+(?:[.,]\d+)*(?!\w)|\w+(?:['’]\w+)*")
 SENTENCE_END = re.compile(r"[.!?…][\s\"'”’)]*$")
+TITLE_ABBREVIATIONS = {"mr", "mrs", "ms", "dr", "prof"}
 
 
 def normalized(text):
@@ -48,8 +49,8 @@ def build_track(audio, original, intervals):
             sentences.append(parts)
         else:
             gap = original[cursor:words[index + 1].start()]
-            abbreviation = word[0].casefold() == "dr" and gap.startswith(".")
-            if not abbreviation and (SENTENCE_END.search(gap) or re.search(r"\n\s*\n", gap)):
+            abbreviation = word[0].casefold() in TITLE_ABBREVIATIONS and gap.rstrip() == "."
+            if re.search(r"\n\s*\n", gap) or (not abbreviation and SENTENCE_END.search(gap)):
                 boundary = len(gap.rstrip())
                 parts.append(gap[:boundary])
                 sentences.append(parts)
