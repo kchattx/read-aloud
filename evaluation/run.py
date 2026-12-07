@@ -69,7 +69,7 @@ def live(args):
     key = os.environ.get('GEMINI_API_KEY')
     if not key:
         raise ValueError('GEMINI_API_KEY is unavailable')
-    if not re.fullmatch(r'[a-zA-Z0-9_-]+', args.model):
+    if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]*', args.model):
         raise ValueError('Supply a bare Gemini model ID')
     if args.reading in READINGS:
         reference = '\n\n'.join(READINGS[args.reading])
