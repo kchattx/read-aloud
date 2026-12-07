@@ -22,12 +22,12 @@ Local reproduction notes are in `/tmp/opencode/read-along-voice-pilot/expansions
 From the repository root, with Python 3.9+:
 
 ```sh
-python3 -B -m unittest discover -s tests
+uv run --locked python -m pytest -q tests/test_provider_evaluation.py
 python3 -B -m evaluation.run controls
 python3 -B -m evaluation.run score evaluation/timing-example.json
 ```
 
-The reference is retained independently of injected edits. The fixture transcript scores 0 edits for the approved spoken forms, one omission, one insertion, four insertions for the repeated sentence, one substitution, and four omissions for truncation. Repetition is an insertion subtype identified by inspection, not a separate edit-distance operation. Normalization v1 covers only this corpus's `Dr.` and `$12`, Unicode normalization, case and punctuation. It does not solve general numbers/dates or map timings to display spans. Repeated-word diffs can have multiple equally good placements.
+The reference is retained independently of injected edits. The fixture transcript scores 0 edits for the approved spoken forms, one omission, one insertion, four insertions for the repeated sentence, one substitution, and four omissions for truncation. Repetition is an insertion subtype identified by inspection, not a separate edit-distance operation. The evaluator uses the [same wording rules as the app](../../README.md), which do not map timings to display spans. Repeated-word diffs can have multiple equally good placements.
 
 The timing example is fabricated: it demonstrates absolute median and nearest-rank p95 timing error, signed onset drift, and missing anchors. Its ASR fixture has two matched anchors out of three, with p95 onset error of 50 ms. This is a check of arithmetic, not a timing measurement.
 
