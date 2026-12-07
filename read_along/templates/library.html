@@ -15,15 +15,6 @@
     <input id="document" name="document" type="file" accept=".md,.markdown,.txt,.docx" required>
     <button>Preview document</button>
   </form>
-  <form method="post">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    <label for="original-text">Reading text</label>
-    <textarea id="original-text" name="original_text" required>
-{{ text | default('') }}</textarea>
-    <label for="source-url">Source link (optional)</label>
-    <input id="source-url" name="source_url" type="url" inputmode="url" value="{{ source_url | default('') }}">
-    <button>Save Reading</button>
-  </form>
   <h2>Saved Readings</h2>
   {% if readings %}
     <ul>

@@ -5,7 +5,7 @@ A private library for reading saved text and listening to its narration.
 ## Language
 
 **Reading**:
-A saved library item containing the original text and, optionally, a source link.
+A saved library item containing text and, for uploads, the original document.
 
 **Playable audio**:
 Generated narration of a **Reading** that the owner can listen to, whether or not its wording and timings have been checked.
