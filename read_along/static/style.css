@@ -13,6 +13,8 @@ article { white-space: pre-wrap; }
 article.markdown { white-space: normal; }
 article.markdown pre { white-space: pre-wrap; }
 article.markdown img { max-width: 100%; }
+#audio-waveform { display: block; width: 100%; height: 4rem; margin: 0.5rem 0; }
+#audio-waveform[hidden] { display: none; }
 .seek-sentence { cursor: pointer; }
 article [aria-current="true"] { background: Highlight; color: HighlightText; }
 #follow-sentence { position: sticky; top: 0.5rem; z-index: 1; }

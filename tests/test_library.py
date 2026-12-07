@@ -427,6 +427,7 @@ def test_owner_can_play_and_seek_playable_audio(page, running_library):
         page.get_by_role("button", name="Request narration").click()
         check_narration_outcome(page, "Narration available.")
         audio = page.get_by_label("Playable audio")
+        expect(page.locator("#audio-waveform")).to_be_visible()
         assert audio.evaluate("audio => audio.controls")
         audio.evaluate("audio => audio.play()")
         assert not audio.evaluate("audio => audio.paused")
@@ -444,6 +445,7 @@ def test_owner_can_play_and_seek_playable_audio(page, running_library):
         sign_in(page, url)
         page.get_by_role("link", name="A Reading to narrate.").click()
         expect(page.get_by_role("status")).to_have_text("Narration available.")
+        expect(page.locator("#audio-waveform")).to_be_visible()
         media_url = page.get_by_label("Playable audio").evaluate("audio => audio.src")
         assert page.request.get(media_url).ok
         narration_url = f"{page.url}/narration"
