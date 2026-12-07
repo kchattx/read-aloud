@@ -347,7 +347,11 @@ def create_app(config=None):
         audio = readings.playable_audio(reading_id)
         if audio is None:
             abort(404)
-        return send_file(BytesIO(audio), mimetype="audio/wav", conditional=True)
+        return send_file(
+            BytesIO(audio), mimetype="audio/wav", conditional=True,
+            as_attachment=request.args.get("download") == "1",
+            download_name=f"reading-{reading_id}.wav",
+        )
 
     @app.get("/readings/<int:reading_id>/timings")
     @owner_required

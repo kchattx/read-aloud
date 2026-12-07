@@ -1,3 +1,4 @@
+from pathlib import Path
 from threading import Event
 
 import pytest
@@ -21,6 +22,29 @@ def open_narrated_reading(page, url):
 
 def synthesis(_text):
     return synthetic_wav("A Reading to narrate.")
+
+
+def test_owner_can_download_unverified_playable_audio(page, running_library):
+    with running_library(NARRATION_SYNTHESIZER=synthesis) as url:
+        open_narrated_reading(page, url)
+        page.wait_for_function("async () => (await fetch(location.pathname + '/audio.wav')).ok")
+        page.reload()
+        expect(page.get_by_text("Verification is incomplete.", exact=True)).to_be_visible()
+        playback_url = page.get_by_label("Playable audio").evaluate("audio => audio.src")
+        playback = page.request.get(playback_url)
+        assert playback.ok
+
+        with page.expect_download() as download_info:
+            page.get_by_role("link", name="Download Playable audio").click()
+        download = download_info.value
+        assert download.suggested_filename.endswith(".wav")
+        assert Path(download.path()).read_bytes() == playback.body() == synthesis(ORIGINAL)
+
+        page.get_by_role("link", name="Back to Library").click()
+        page.get_by_role("button", name="Sign out").click()
+        response = page.request.get(download.url, max_redirects=0)
+        assert response.status == 302
+        assert response.headers["location"] == "/login"
 
 
 def test_sentence_tap_takes_over_resume_position(page, new_context, running_library):
